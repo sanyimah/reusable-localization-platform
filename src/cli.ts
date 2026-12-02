@@ -1,9 +1,14 @@
 #!/usr/bin/env node
 import { existsSync, writeFileSync } from "node:fs";
+import {
+  readFile as readFileAsync,
+  writeFile as writeFileAsync,
+} from "node:fs/promises";
 import dotenv from "dotenv";
 import path from "node:path";
 import readline from "node:readline";
-import { changedFiles, scanProject } from "./scanner.js";
+import { changedFiles, discoverFiles, scanProject } from "./scanner.js";
+import { convertJsxText } from "./converter.js";
 import { loadConfig } from "./config.js";
 import { diffKeys } from "./differ.js";
 import { createHttpAdapter } from "./http-adapter.js";
@@ -22,6 +27,7 @@ const HELP = `i18n-keys - find i18next keys in source and register missing ones
 
 Usage:
   i18n-keys generate [options]   Scan t() strings in ClientApp/src (or src), review new English strings in en.json (en-GB), auto-fix grammar, translate missing strings (each string across all locales), and write locale files
+  i18n-keys convert [options]    Preview wrapping plain JSX text in a translation function
   i18n-keys scan  [options]     Discover keys. No network.
   i18n-keys check [options]     Scan + compare with the API. Never writes.
   i18n-keys sync  [options]     Scan + compare + register missing keys.
@@ -32,7 +38,7 @@ Options:
   --translations-dir <dir> Output directory for generated locale JSON files
   --since <ref>     Only scan files changed since a git ref (requires a git repo)
   --staged          Only scan git-staged files (requires a git repo)
-  --apply           (sync) Actually POST. Without it, sync is a dry run.
+  --apply           (convert) Rewrite source; (sync) POST registrations; otherwise dry run
   --limit <n>       (sync) Register at most n keys this run
   --yes             (sync --apply) Skip the TTY confirmation prompt
   --mock            Use the local JSON mock instead of the real API
@@ -183,7 +189,7 @@ async function main(): Promise<number> {
     return 0;
   }
 
-  if (!["generate", "scan", "check", "sync"].includes(command)) {
+  if (!["generate", "convert", "scan", "check", "sync"].includes(command)) {
     console.error(`Unknown command: ${command}\n`);
     console.log(HELP);
     return 2;
@@ -204,7 +210,7 @@ async function main(): Promise<number> {
   const cfg = await loadConfig(
     cwd,
     flags.config as string | undefined,
-    command === "scan" || command === "generate",
+    command === "scan" || command === "generate" || command === "convert",
   );
 
   // Incremental scan: only affects which files are *scanned*; the DB comparison is always full.
@@ -214,6 +220,39 @@ async function main(): Promise<number> {
     restrict = changedFiles(cwd, { since: flags.since });
 
   console.log(`[${cfg.appId ?? "local"}] ${command}${restrict ? " (incremental)" : ""}`);
+  if (command === "convert") {
+    const files = await discoverFiles(cfg, restrict);
+    let convertedCount = 0;
+    let changedFilesCount = 0;
+    const apply = !!flags.apply;
+    for (const file of files) {
+      const source = await readFileAsync(file, "utf8");
+      const result = convertJsxText(path.relative(cwd, file), source, cfg);
+      if (result.code === source) continue;
+      changedFilesCount += 1;
+      convertedCount += result.converted.length;
+      console.log(`\n${path.relative(cwd, file)}:`);
+      for (const item of result.converted) {
+        console.log(
+          `  ${item.line}:${item.column} ${JSON.stringify(item.key)} -> {${item.expression}}`,
+        );
+      }
+      if (apply) await writeFileAsync(file, result.code, "utf8");
+    }
+    if (!convertedCount) {
+      console.log(
+        "No convertible JSX text found. Conversion requires a recognized translation function or hook binding.",
+      );
+    } else if (apply) {
+      console.log(`\nConverted ${convertedCount} JSX text node(s) in ${changedFilesCount} file(s).`);
+    } else {
+      console.log(
+        `\nPreview: ${convertedCount} JSX text node(s) in ${changedFilesCount} file(s). Re-run with --apply to rewrite source files.`,
+      );
+    }
+    return 0;
+  }
+
   const scan = await scanProject(cfg, restrict);
   printScan(scan, cfg, !!flags.verbose);
 

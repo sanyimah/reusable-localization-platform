@@ -7,9 +7,9 @@ database.
 
 ## Features
 
-- Finds keys in `t("...")`, `i18n.t("...")`, and `<Trans i18nKey="..." />`.
-- Finds visible JSX text and common user-facing props such as `title`,
-  `label`, `placeholder`, `alt`, and `aria-label`.
+- Finds keys in `t("...")` and `i18n.t("...")` calls.
+- Converts plain JSX child text to calls to an existing translation function
+  with the opt-in `convert` command.
 - Reports dynamic key usages that cannot be resolved statically.
 - Writes `Translations/en.json`, `fr.json`, `zh.json`, `es.json`, `de.json`,
   `it.json`, and `pt.json`.
@@ -96,9 +96,20 @@ npx i18n-keys generate --yes
 # Scan and list discovered text without translating.
 npx i18n-keys scan
 
+# Preview plain JSX text conversion; add --apply to rewrite source files.
+npx i18n-keys convert
+npx i18n-keys convert --apply
+
 # Legacy API workflow (optional).
 npx i18n-keys check
 ```
+
+`convert` only rewrites JSX text inside files where it can identify an existing
+translation function, such as a named `t` import or a configured hook (by
+default, `useTranslation`). It does not add imports or hook bindings, and it
+skips `<Trans>`, code-like elements, JSX attributes, and text without a
+recognized binding. It previews changes by default; run `generate` after
+applying conversions to create or update locale files.
 
 `generate` uses MyMemory and LanguageTool over the network by default. The
 translation service can be configured interactively at runtime, or by setting
@@ -111,9 +122,9 @@ generator.
 ## Key detection
 
 The scanner recognizes calls to `t`, `i18n.t`, and `i18next.t`, including `t`
-or `i18n` obtained from `useTranslation()`. It also recognizes `Trans`
-components with an `i18nKey` attribute, visible JSX text, and common
-user-facing JSX attributes.
+or `i18n` obtained from `useTranslation()`. Plain JSX child text is not
+included in `scan` results until converted with `i18n-keys convert`. JSX
+attributes and `<Trans i18nKey="...">` are not currently extracted.
 
 Static string literals, string concatenations, arrays of keys, and both
 branches of a conditional expression are collected. Expressions that depend
@@ -141,7 +152,7 @@ filter dynamic usages by regular expression.
 --yes             (generate) Allow external services; (sync --apply) skip prompt
 --since <ref>     Scan only files changed since a git ref
 --staged          Scan only git-staged files
---apply           (sync) Send registration requests; otherwise sync is a dry run
+--apply           (convert) Rewrite source; (sync) Send registration requests; otherwise dry run
 --limit <n>       (sync) Register at most n missing keys
 --mock            Use the local JSON mock instead of the configured API
 --fail-on-missing Exit 1 if keys are still missing afterwards (see below)
