@@ -87,6 +87,30 @@ describe("CLI", () => {
     ).toEqual(Array(7).fill("{}\n"));
   });
 
+  it("previews JSX conversion by default and rewrites only with --apply", async () => {
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-convert-cli-"));
+    scratchDirectories.push(cwd);
+    const sourceFile = path.join(cwd, "src", "profile.tsx");
+    mkdirSync(path.dirname(sourceFile), { recursive: true });
+    const source = `function Profile() {
+  const { t } = useTranslation();
+  return <p>Your name</p>;
+}
+`;
+    writeFileSync(sourceFile, source);
+
+    const preview = await runCli(cwd, ["convert"]);
+
+    expect(preview.status).toBe(0);
+    expect(preview.stdout).toContain('"Your name"');
+    expect(readFileSync(sourceFile, "utf8")).toBe(source);
+
+    const applied = await runCli(cwd, ["convert", "--apply"]);
+
+    expect(applied.status).toBe(0);
+    expect(readFileSync(sourceFile, "utf8")).toContain('<p>{t("Your name")}</p>');
+  });
+
   it("initializes a scan-only config without API settings", async () => {
     const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-init-"));
     scratchDirectories.push(cwd);
