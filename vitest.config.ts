@@ -4,5 +4,6 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     setupFiles: ["test/setup-node16.ts"],
+    testTimeout: 15000,
   },
 });

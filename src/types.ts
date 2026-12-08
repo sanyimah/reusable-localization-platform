@@ -3,6 +3,8 @@ export interface KeyOccurrence {
   file: string;
   line: number;
   column: number;
+  start?: number;
+  end?: number;
   /** how it was found: "t", "i18n.t", "Trans", "declared" */
   via: string;
 }
@@ -104,6 +106,8 @@ export interface ToolkitConfig {
   reportFile?: string;
   /** Output directory used by `generate`. Default "Translations". */
   translationsDir?: string;
+  /** Runtime catalog module updated by `generate`. */
+  runtimeCatalog?: string;
 }
 
 export interface ResolvedConfig extends ToolkitConfig {
@@ -118,6 +122,7 @@ export interface ResolvedConfig extends ToolkitConfig {
   maxKeyLength: number;
   mockFile: string;
   translationsDir: string;
+  runtimeCatalog: string;
 }
 
 export interface KeyIssue {
@@ -143,4 +148,24 @@ export interface RegisterSummary {
   duplicates: string[];
   failed: { key: string; error: string }[];
   skippedByLimit: string[];
+}
+
+export type SourceDiagnosticCategory = "spelling" | "grammar" | "unwrapped";
+
+export interface SourceDiagnostic {
+  category: SourceDiagnosticCategory;
+  file: string;
+  absoluteFile: string;
+  line: number;
+  column: number;
+  text: string;
+  codeLine: string;
+  message: string;
+  suggestions: string[];
+}
+
+export interface DiagnosticSnapshot {
+  issues: SourceDiagnostic[];
+  error?: string;
+  updatedAt?: string;
 }

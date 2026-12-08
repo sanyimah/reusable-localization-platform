@@ -27,7 +27,7 @@ function scriptKindFor(file: string): ts.ScriptKind {
   return ts.ScriptKind.Unknown;
 }
 
-function decodeJsxEntities(value: string): string | undefined {
+export function decodeJsxEntities(value: string): string | undefined {
   const supportedEntities = /&(amp|lt|gt|quot|apos|nbsp|#39|#\d+|#x[\da-f]+);/gi;
   for (const match of value.matchAll(/&(?:[a-zA-Z][\w.-]*|#\w+);/g)) {
     if (!match[0].match(supportedEntities)) return undefined;
@@ -56,7 +56,7 @@ function decodeJsxEntities(value: string): string | undefined {
   );
 }
 
-function normalizeJsxText(value: string): string {
+export function normalizeJsxText(value: string): string {
   const lines = value.replace(/\r\n?/g, "\n").split("\n");
   return lines
     .map((line, index) => {

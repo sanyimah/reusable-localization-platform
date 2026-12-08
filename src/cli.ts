@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
 import {
   readFile as readFileAsync,
   writeFile as writeFileAsync,
@@ -7,6 +8,7 @@ import {
 import dotenv from "dotenv";
 import path from "node:path";
 import readline from "node:readline";
+import { runDevWithTranslationWatch } from "./dev-runner.js";
 import { changedFiles, discoverFiles, scanProject } from "./scanner.js";
 import { convertJsxText } from "./converter.js";
 import { loadConfig } from "./config.js";
@@ -21,26 +23,33 @@ import {
   writeJsonReport,
 } from "./report.js";
 import { registerKeys } from "./registrar.js";
+import { initializeProject } from "./initializer.js";
+import { watchSourceChanges } from "./watcher.js";
+import { startDiagnosticsServer } from "./diagnostics-server.js";
 import type { ApiAdapter, RegisterSummary, ResolvedConfig } from "./types.js";
 
 const HELP = `i18n-keys - find i18next keys in source and register missing ones
 
 Usage:
-  i18n-keys generate [options]   Scan t() strings in ClientApp/src (or src), review new English strings in en.json (en-GB), auto-fix grammar, translate missing strings (each string across all locales), and write locale files
+  i18n-keys generate [options]   Scan t() strings in src/, review new English strings, translate missing strings, and write locale files
+  i18n-keys watch [options]      Watch src/ and regenerate translations when source files change
+  i18n-keys dev                  Run the app with live translation watching and source diagnostics
   i18n-keys convert [options]    Preview wrapping plain JSX text in a translation function
   i18n-keys scan  [options]     Discover keys. No network.
   i18n-keys check [options]     Scan + compare with the API. Never writes.
   i18n-keys sync  [options]     Scan + compare + register missing keys.
-  i18n-keys init                Create a starter i18n-keys.config.ts
+  i18n-keys init [--entry <path>] Set up src/ scanning, runtime catalogs, and npm lifecycle hooks
 
 Options:
   --config <file>   Config path (default: i18n-keys.config.*)
+  --entry <path>    App entrypoint relative to the project root (init)
   --translations-dir <dir> Output directory for generated locale JSON files
   --since <ref>     Only scan files changed since a git ref (requires a git repo)
   --staged          Only scan git-staged files (requires a git repo)
   --apply           (convert) Rewrite source; (sync) POST registrations; otherwise dry run
   --limit <n>       (sync) Register at most n keys this run
   --yes             (sync --apply) Skip the TTY confirmation prompt
+  --skip-translation (generate) Use English text for missing translations
   --mock            Use the local JSON mock instead of the real API
   --fail-on-missing (check, sync) Exit 1 if keys are still missing afterwards
   --json <file>     Write a JSON report
@@ -51,16 +60,6 @@ Options:
   --filter <text>   (scan --list) Only keys containing text
 `;
 
-const TEMPLATE = `import { defineConfig } from "swd-translation-checker";
-
-export default defineConfig({
-  include: ["ClientApp/src/**/*.{js,jsx,ts,tsx}"],
-  exclude: ["**/*.test.*", "**/*.stories.*"],
-  dynamicKeys: "warn", // "warn" | "error" | "ignore"
-  translationsDir: "Translations",
-});
-`;
-
 const VALUE_FLAGS = new Set([
   "config",
   "since",
@@ -69,6 +68,7 @@ const VALUE_FLAGS = new Set([
   "filter",
   "export-missing",
   "translations-dir",
+  "entry",
 ]);
 
 function parseArgs(argv: string[]) {
@@ -129,35 +129,20 @@ async function ask(question: string): Promise<string> {
   });
 }
 
-async function configureTranslationSetup(): Promise<{ skipTranslation: boolean }> {
-  const choice = (
-    await ask(
-      "\nTranslation setup: [Enter] default MyMemory, [c] configure custom engine/API key, [s] skip auto-translation (use English placeholders): ",
-    )
-  ).toLowerCase();
-
-  if (choice === "s" || choice === "skip") {
-    console.log("Auto-translation disabled for this run; missing locale values will use English text.");
-    return { skipTranslation: true };
+async function configureCustomTranslation(): Promise<void> {
+  const engine = await ask("Translate engine (google/deepl/libre/yandex) [google]: ");
+  const key = await ask("Translate API key (leave blank for none): ");
+  const url = await ask("Translate URL (optional, leave blank for default): ");
+  if (engine) process.env.TRANSLATE_ENGINE = engine;
+  if (key) process.env.TRANSLATE_KEY = key;
+  if (url) process.env.TRANSLATE_URL = url;
+  if (engine || key || url) {
+    console.log(
+      `Custom translation service configured${engine ? ` (engine: ${engine})` : ""}${key ? " with API key" : ""}.`,
+    );
+  } else {
+    console.log("No custom translation settings entered; using default MyMemory.");
   }
-
-  if (choice === "c" || choice === "configure") {
-    const engine = await ask("Translate engine (google/deepl/libre/yandex) [google]: ");
-    const key = await ask("Translate API key (leave blank for none): ");
-    const url = await ask("Translate URL (optional, leave blank for default): ");
-    if (engine) process.env.TRANSLATE_ENGINE = engine;
-    if (key) process.env.TRANSLATE_KEY = key;
-    if (url) process.env.TRANSLATE_URL = url;
-    if (engine || key || url) {
-      console.log(
-        `Custom translation service configured${engine ? ` (engine: ${engine})` : ""}${key ? " with API key" : ""}.`,
-      );
-    } else {
-      console.log("No custom translation settings entered; using default MyMemory.");
-    }
-  }
-
-  return { skipTranslation: false };
 }
 
 async function main(): Promise<number> {
@@ -177,19 +162,43 @@ async function main(): Promise<number> {
   }
 
   if (command === "init") {
-    const target = path.join(cwd, "i18n-keys.config.ts");
-    if (existsSync(target)) {
-      console.error("i18n-keys.config.ts already exists.");
-      return 1;
+    try {
+      const result = initializeProject(
+        cwd,
+        typeof flags.entry === "string" ? flags.entry : undefined,
+      );
+      console.log(
+        result.configCreated
+          ? "Created i18n-keys.config.json configured for src/ scanning."
+          : "Preserved the existing i18n-keys config; verify its scan and runtime catalog paths.",
+      );
+      console.log(`Bootstrapped runtime catalogs in ${result.entrypoint}.`);
+      if (result.hooksAdded.length) {
+        console.log(`Added generation hooks: ${result.hooksAdded.join(", ")}.`);
+      } else if (result.hooksReady) {
+        console.log("Generation is already included in your app scripts.");
+      } else {
+        console.log(
+          "No supported app script was found to hook. Run `npx i18n-keys generate` before your app command.",
+        );
+      }
+      console.log(
+        'Use `import { t, setLocale } from "swd-translation-checker/runtime"` in UI files; source text is not rewritten.',
+      );
+      if (result.devWatchEnabled) {
+        console.log("Live translation watching is enabled for `npm run dev`.");
+      }
+      if (result.overlayEnabled) {
+        console.log("The live source diagnostics overlay is enabled for `npm run dev`.");
+      }
+      return 0;
+    } catch (error) {
+      console.error(`\nInit failed: ${error instanceof Error ? error.message : String(error)}`);
+      return 2;
     }
-    writeFileSync(target, TEMPLATE);
-    console.log(
-      "Created i18n-keys.config.ts - adjust include, exclude, and translationsDir as needed (scans ClientApp/src when present, otherwise src).",
-    );
-    return 0;
   }
 
-  if (!["generate", "convert", "scan", "check", "sync"].includes(command)) {
+  if (!["generate", "watch", "dev", "convert", "scan", "check", "sync"].includes(command)) {
     console.error(`Unknown command: ${command}\n`);
     console.log(HELP);
     return 2;
@@ -210,8 +219,30 @@ async function main(): Promise<number> {
   const cfg = await loadConfig(
     cwd,
     flags.config as string | undefined,
-    command === "scan" || command === "generate" || command === "convert",
+    ["scan", "generate", "watch", "dev", "convert"].includes(command),
   );
+
+  if (command === "watch") {
+    if (!flags["no-initial"]) await runGenerateForWatcher(cwd);
+    await watchForTranslationChanges(cwd, cfg);
+    return 0;
+  }
+
+  if (command === "dev") {
+    const packageJson = JSON.parse(
+      await readFileAsync(path.join(cwd, "package.json"), "utf8"),
+    ) as { scripts?: Record<string, string> };
+    const originalCommand = packageJson.scripts?.["i18n-keys:dev:original"];
+    if (!originalCommand) {
+      throw new Error(
+        "Live translation watching is not initialized. Run `npx i18n-keys init` to configure the dev script.",
+      );
+    }
+    if (!process.argv[1]) {
+      throw new Error("Could not locate the i18n-keys CLI entrypoint for dev watching.");
+    }
+    return runDevWithTranslationWatch(cwd, originalCommand, process.argv[1]);
+  }
 
   // Incremental scan: only affects which files are *scanned*; the DB comparison is always full.
   let restrict: Set<string> | undefined;
@@ -262,9 +293,11 @@ async function main(): Promise<number> {
 
   if (command === "generate") {
     const keys = [...scan.keys.keys()];
-    let skipTranslation = false;
-    if (keys.length && process.stdin.isTTY) {
-      ({ skipTranslation } = await configureTranslationSetup());
+    const skipTranslation = !!flags["skip-translation"];
+    if (skipTranslation) {
+      console.log(
+        "Auto-translation disabled for this run; missing locale values will use English text.",
+      );
     }
 
     const translationsDir =
@@ -291,14 +324,20 @@ async function main(): Promise<number> {
               if (action === "r" || action === "retry") return "retry" as const;
               if (action === "s" || action === "skip") return "skip" as const;
               if (action === "c" || action === "configure") {
-                await configureTranslationSetup();
+                await configureCustomTranslation();
                 return "configure" as const;
               }
               return "abort" as const;
             },
           }
         : undefined;
-    await generateTranslationFiles(keys, cwd, translationsDir, services);
+    await generateTranslationFiles(
+      keys,
+      cwd,
+      translationsDir,
+      services,
+      cfg.runtimeCatalog,
+    );
     console.log(`\nLocale files written to ${translationsDir}.`);
     return exitCode;
   }
@@ -422,6 +461,82 @@ async function main(): Promise<number> {
     console.log("\nAll missing keys were registered.");
   }
   return exitCode;
+}
+
+function runGenerateForWatcher(cwd: string): Promise<void> {
+  const cliFile = process.argv[1];
+  if (!cliFile) {
+    return Promise.reject(
+      new Error("Could not locate the i18n-keys CLI entrypoint for watch mode."),
+    );
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.resolve(cliFile), "generate"], {
+      cwd,
+      env: process.env,
+      stdio: "inherit",
+    });
+    child.once("error", reject);
+    child.once("close", (code, signal) => {
+      if (code === 0) {
+        resolve();
+      } else {
+        reject(
+          new Error(
+            `i18n-keys generate exited with ${signal ? `signal ${signal}` : `code ${code ?? "unknown"}`}.`,
+          ),
+        );
+      }
+    });
+  });
+}
+
+async function watchForTranslationChanges(
+  cwd: string,
+  cfg: ResolvedConfig,
+): Promise<void> {
+  const diagnosticsServer = await startDiagnosticsServer(cfg);
+  const sourceDirectory = path.join(cwd, "src");
+  const sourceWatcher = watchSourceChanges(sourceDirectory, () =>
+    runGenerateForWatcher(cwd),
+  );
+  let watcherError: Error | undefined;
+  let stopping = false;
+  let resolveClosed: (() => void) | undefined;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    void Promise.all([
+      sourceWatcher.close(),
+      diagnosticsServer.close(),
+    ]).then(
+      () => resolveClosed?.(),
+      (error: unknown) => {
+        watcherError =
+          error instanceof Error ? error : new Error(String(error));
+        resolveClosed?.();
+      },
+    );
+  };
+  const onError = (error: unknown) => {
+    watcherError = error instanceof Error ? error : new Error(String(error));
+    console.error(`Translation watcher failed: ${watcherError.message}`);
+    stop();
+  };
+  sourceWatcher.watcher.on("error", onError);
+  const closePromise = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+  console.log(
+    `Watching src/ for translation strings. Source diagnostics: http://127.0.0.1:${diagnosticsServer.port}. Press Ctrl+C to stop.`,
+  );
+  await closePromise;
+  process.removeListener("SIGINT", stop);
+  process.removeListener("SIGTERM", stop);
+  sourceWatcher.watcher.removeListener("error", onError);
+  if (watcherError) throw watcherError;
 }
 
 main().then(

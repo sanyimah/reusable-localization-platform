@@ -1,14 +1,15 @@
 {
   "name": "swd-translation-checker",
-  "version": "0.1.11",
-  "description": "Scans client-side UI text and generates grammar-reviewed per-language JSON translation files.",
+  "version": "0.1.21",
+  "description": "Sets up runtime translations and locale generation for JavaScript and TypeScript projects.",
   "keywords": [
     "i18n",
     "i18next",
     "translations",
     "react",
     "cli",
-    "google-translate",
+    "mymemory",
+    "runtime-i18n",
     "grammar"
   ],
   "license": "UNLICENSED",
@@ -25,8 +26,23 @@
   "types": "dist/index.d.ts",
   "exports": {
     ".": {
+      "browser": "./dist/runtime.js",
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
+    },
+    "./runtime": {
+      "import": {
+        "types": "./dist/runtime.d.ts",
+        "default": "./dist/runtime.js"
+      },
+      "require": {
+        "types": "./dist/runtime.d.cts",
+        "default": "./dist/runtime.cjs"
+      }
+    },
+    "./overlay": {
+      "types": "./dist/overlay-client.d.ts",
+      "import": "./dist/overlay-client.js"
     },
     "./package.json": "./package.json"
   },
@@ -35,6 +51,7 @@
   },
   "files": [
     "dist",
+    "scripts/postinstall.cjs",
     "README.md"
   ],
   "sideEffects": false,
@@ -46,22 +63,22 @@
     "demo": "npm run build && node demo/test-api.mjs --sync",
     "demo:sync": "npm run build && cd demo && node ../dist/cli.js sync --apply --yes",
     "test": "node scripts/test-node16.mjs run",
+    "postinstall": "node scripts/postinstall.cjs",
     "prepublishOnly": "npm run build && npm test"
   },
   "dependencies": {
+    "chokidar": "^4.0.3",
+    "concurrently": "^8.2.2",
     "dotenv": "^16.4.7",
     "fast-glob": "^3.3.2",
     "gramma": "^1.6.0",
     "jiti": "^2.4.2",
     "node-fetch": "^3.3.2",
-    "translate": "^3.1.1"
-  },
-  "peerDependencies": {
-    "typescript": ">=5.0.0"
+    "translate": "^3.1.1",
+    "typescript": "^5.6.0"
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
-    "typescript": "^5.6.0",
     "vitest": "^2.1.0"
   }
 }

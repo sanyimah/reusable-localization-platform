@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 
 const cliPath = path.resolve(process.cwd(), "dist/cli.js");
+const postinstallPath = path.resolve(process.cwd(), "scripts/postinstall.cjs");
 const scratchDirectories: string[] = [];
 
 function createScratchProject(): string {
@@ -50,6 +51,29 @@ function runCli(cwd: string, args: string[]) {
   );
 }
 
+function runPostinstall(appDirectory: string) {
+  return new Promise<{ status: number | null; stdout: string; stderr: string }>(
+    (resolve, reject) => {
+      const child = spawn(process.execPath, [postinstallPath], {
+        cwd: process.cwd(),
+        env: { ...process.env, INIT_CWD: appDirectory },
+      });
+      let stdout = "";
+      let stderr = "";
+      child.stdout.setEncoding("utf8");
+      child.stderr.setEncoding("utf8");
+      child.stdout.on("data", (chunk: string) => {
+        stdout += chunk;
+      });
+      child.stderr.on("data", (chunk: string) => {
+        stderr += chunk;
+      });
+      child.once("error", reject);
+      child.once("close", (status) => resolve({ status, stdout, stderr }));
+    },
+  );
+}
+
 afterAll(() => {
   for (const directory of scratchDirectories) {
     rmSync(directory, { recursive: true, force: true });
@@ -57,12 +81,12 @@ afterAll(() => {
 });
 
 describe("CLI", () => {
-  it("scans the default ClientApp/src tree without a config file", async () => {
+  it("scans the default src tree without a config file", async () => {
     const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-no-config-"));
     scratchDirectories.push(cwd);
-    mkdirSync(path.join(cwd, "ClientApp", "src"), { recursive: true });
+    mkdirSync(path.join(cwd, "src"), { recursive: true });
     writeFileSync(
-      path.join(cwd, "ClientApp", "src", "app.jsx"),
+      path.join(cwd, "src", "app.jsx"),
       'export default function App(){ const { t } = useTranslation(); return <button>{t("Save")}</button>; }',
     );
 
@@ -85,6 +109,22 @@ describe("CLI", () => {
         readFileSync(path.join(cwd, "Translations", `${locale}.json`), "utf8"),
       ),
     ).toEqual(Array(7).fill("{}\n"));
+  });
+
+  it("uses English placeholders when --skip-translation is provided", async () => {
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-skip-translation-"));
+    scratchDirectories.push(cwd);
+    mkdirSync(path.join(cwd, "src"), { recursive: true });
+    writeFileSync(path.join(cwd, "src", "app.ts"), 't("NASA");\n');
+
+    const result = await runCli(cwd, ["generate", "--skip-translation"]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Auto-translation disabled");
+    expect(result.stdout).not.toContain("Translation setup:");
+    expect(
+      JSON.parse(readFileSync(path.join(cwd, "Translations", "fr.json"), "utf8")),
+    ).toEqual({ NASA: "NASA" });
   });
 
   it("previews JSX conversion by default and rewrites only with --apply", async () => {
@@ -111,17 +151,186 @@ describe("CLI", () => {
     expect(readFileSync(sourceFile, "utf8")).toContain('<p>{t("Your name")}</p>');
   });
 
-  it("initializes a scan-only config without API settings", async () => {
+  it("sets up runtime catalogs and npm hooks without rewriting translation calls", async () => {
     const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-init-"));
     scratchDirectories.push(cwd);
+    mkdirSync(path.join(cwd, "src"), { recursive: true });
+    const entrypoint = path.join(cwd, "src", "main.jsx");
+    const appSource = 'import App from "./App.jsx";\ncreateRoot().render(<App />);\n';
+    writeFileSync(entrypoint, appSource);
+    writeFileSync(
+      path.join(cwd, "src", "App.jsx"),
+      'export default function App(){ i18n.t("Ignore"); return <button>Raw text {t("Save")}</button>; }\n',
+    );
+    writeFileSync(
+      path.join(cwd, "package.json"),
+      JSON.stringify({
+        name: "test-client",
+        type: "module",
+        scripts: { dev: "vite", build: "vite build", predev: "echo preparing" },
+      }),
+    );
+
     const result = await runCli(cwd, ["init"]);
-    const config = readFileSync(path.join(cwd, "i18n-keys.config.ts"), "utf8");
+    const config = JSON.parse(
+      readFileSync(path.join(cwd, "i18n-keys.config.json"), "utf8"),
+    );
+    const updatedPackage = JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8"));
+    const updatedEntrypoint = readFileSync(entrypoint, "utf8");
 
     expect(result.status).toBe(0);
-    expect(config).toContain('include: ["ClientApp/src/**/*.{js,jsx,ts,tsx}"]');
-    expect(config).toContain('translationsDir: "Translations"');
-    expect(config).not.toContain("api:");
-    expect(config).not.toContain("appId:");
+    expect(config.include).toEqual(["src/**/*.{js,jsx,ts,tsx}"]);
+    expect(config.functions).toEqual(["t"]);
+    expect(config.hooks).toEqual([]);
+    expect(config.i18nObjects).toEqual([]);
+    expect(config.translationsDir).toBe("Translations");
+    expect(config.api).toBeUndefined();
+    expect(config.appId).toBeUndefined();
+    expect(updatedEntrypoint).toContain('import "./i18n.generated.js";');
+    expect(updatedEntrypoint).toContain(
+      'import { startTranslationDiagnosticsOverlay } from "swd-translation-checker/overlay";',
+    );
+    expect(updatedEntrypoint).toContain(
+      "startTranslationDiagnosticsOverlay();",
+    );
+    expect(updatedEntrypoint).toContain(appSource);
+    expect(updatedPackage.scripts.dev).toBe("i18n-keys dev");
+    expect(updatedPackage.scripts["i18n-keys:dev:original"]).toBe("vite");
+    expect(readFileSync(path.join(cwd, "src", "App.jsx"), "utf8")).toContain(
+      't("Save")',
+    );
+    expect(updatedPackage.scripts.predev).toBe(
+      "echo preparing && i18n-keys generate",
+    );
+    expect(updatedPackage.scripts.prebuild).toBe("i18n-keys generate");
+    expect(updatedPackage.scripts.prestart).toBeUndefined();
+    expect(
+      readFileSync(path.join(cwd, "src", "i18n.generated.js"), "utf8"),
+    ).toContain("__SWD_TRANSLATION_CATALOGS__");
+
+    const scan = await runCli(cwd, ["scan", "--list"]);
+    expect(scan.status).toBe(0);
+    expect(scan.stdout).toContain('"Save"');
+    expect(scan.stdout).not.toContain('"Ignore"');
+    expect(scan.stdout).not.toContain('"Raw text"');
+
+    const secondRun = await runCli(cwd, ["init"]);
+    expect(secondRun.status).toBe(0);
+    expect(
+      JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8")).scripts
+        .predev,
+    ).toBe("echo preparing && i18n-keys generate");
+    expect(
+      JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8")).scripts[
+        "i18n-keys:dev:original"
+      ],
+    ).toBe("vite");
+    expect(
+      readFileSync(entrypoint, "utf8").match(
+        /startTranslationDiagnosticsOverlay\(\);/g,
+      ),
+    ).toHaveLength(1);
+  }, 15000);
+
+  it("runs the original dev command alongside the source translation watcher", async () => {
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-dev-watch-"));
+    scratchDirectories.push(cwd);
+    mkdirSync(path.join(cwd, "src"), { recursive: true });
+    writeFileSync(path.join(cwd, "src", "main.jsx"), 't("Hello");\n');
+    writeFileSync(
+      path.join(cwd, "package.json"),
+      JSON.stringify({
+        name: "test-client",
+        type: "module",
+        scripts: {
+          dev: 'node -e "console.log(\'APP_STARTED\'); setTimeout(() => process.exit(0), 1000)"',
+        },
+      }),
+    );
+
+    const initialized = await runCli(cwd, ["init"]);
+    expect(initialized.status).toBe(0);
+
+    const result = await runCli(cwd, ["dev"]);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("APP_STARTED");
+    expect(result.stdout).toContain("[translations]");
+  }, 15000);
+
+  it("initializes CommonJS entrypoints with a CommonJS catalog", async () => {
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-init-cjs-"));
+    scratchDirectories.push(cwd);
+    mkdirSync(path.join(cwd, "src"), { recursive: true });
+    writeFileSync(path.join(cwd, "src", "main.cjs"), 'require("./app.cjs");\n');
+    writeFileSync(
+      path.join(cwd, "package.json"),
+      JSON.stringify({
+        name: "test-client",
+        type: "module",
+        scripts: {
+          start: "node src/main.cjs",
+          prestart: "npm run prepare-client && i18n-keys generate",
+        },
+      }),
+    );
+
+    const result = await runCli(cwd, ["init"]);
+    const config = JSON.parse(
+      readFileSync(path.join(cwd, "i18n-keys.config.json"), "utf8"),
+    );
+
+    expect(result.status).toBe(0);
+    expect(config.runtimeCatalog).toBe("src/i18n.generated.cjs");
+    expect(readFileSync(path.join(cwd, "src", "main.cjs"), "utf8")).toContain(
+      'require("./i18n.generated.cjs");',
+    );
+    expect(readFileSync(path.join(cwd, "src", "main.cjs"), "utf8")).not.toContain(
+      "swd-translation-checker/overlay",
+    );
+    expect(
+      readFileSync(path.join(cwd, "src", "i18n.generated.cjs"), "utf8"),
+    ).toContain("__SWD_TRANSLATION_CATALOGS__");
+    expect(
+      JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8")).scripts
+        .prestart,
+    ).toBe("npm run prepare-client && i18n-keys generate");
+  });
+
+  it("automatically configures the client app during npm postinstall", async () => {
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-postinstall-"));
+    scratchDirectories.push(cwd);
+    mkdirSync(path.join(cwd, "src"), { recursive: true });
+    writeFileSync(path.join(cwd, "src", "main.jsx"), 'import App from "./App.jsx";\n');
+    writeFileSync(
+      path.join(cwd, "package.json"),
+      JSON.stringify({
+        name: "test-client",
+        type: "module",
+        scripts: { dev: "vite", start: "vite preview" },
+      }),
+    );
+
+    const result = await runPostinstall(cwd);
+
+    expect(result.status).toBe(0);
+    expect(result.stdout).toContain("Automatic setup completed");
+    const initializedPackage = JSON.parse(
+      readFileSync(path.join(cwd, "package.json"), "utf8"),
+    );
+    expect(initializedPackage.scripts.dev).toBe("i18n-keys dev");
+    expect(initializedPackage.scripts["i18n-keys:dev:original"]).toBe("vite");
+    expect(
+      initializedPackage.scripts.predev,
+    ).toBe("i18n-keys generate");
+    expect(
+      readFileSync(path.join(cwd, "src", "main.jsx"), "utf8"),
+    ).toContain('import "./i18n.generated.js";');
+    expect(
+      JSON.parse(
+        readFileSync(path.join(cwd, "i18n-keys.config.json"), "utf8"),
+      ).include,
+    ).toEqual(["src/**/*.{js,jsx,ts,tsx}"]);
   });
 
   it("passes fail-on-missing after successfully registering all missing keys", async () => {

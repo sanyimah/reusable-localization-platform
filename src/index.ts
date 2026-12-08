@@ -6,4 +6,6 @@ export { registerKeys } from "./registrar.js";
 export { createHttpAdapter } from "./http-adapter.js";
 export { createMockAdapter } from "./mock-adapter.js";
 export { parseExisting } from "./parse.js";
+export { t, setLocale, getLocale, registerTranslations } from "./runtime.js";
+export type { TranslationCatalog } from "./runtime.js";
 export type * from "./types.js";
