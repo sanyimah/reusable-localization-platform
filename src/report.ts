@@ -67,6 +67,7 @@ export async function writeJsonReport(
   file: string,
   data: {
     appId: string;
+    projectName?: string;
     command: string;
     applied: boolean;
     scan: ScanResult;
@@ -81,6 +82,7 @@ export async function writeJsonReport(
     JSON.stringify(
       {
         appId: data.appId,
+        projectName: data.projectName,
         command: data.command,
         applied: data.applied,
         generatedAt: new Date().toISOString(),

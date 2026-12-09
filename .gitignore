@@ -2,5 +2,9 @@ node_modules
 dist
 .i18n-keys-mock.json
 demo/.i18n-test-db.json
+demo/.i18n-test-db.sqlite
+demo/.i18n-test-db.sqlite.tmp
 i18n-report.json
 *.tgz
+*.pdf
+npm-publishing.txt

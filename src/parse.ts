@@ -6,6 +6,7 @@ export function parseExisting(body: unknown, baseLang = "en"): string[] {
   if (!isRecord(body)) {
     throw new Error("GET response must be an object of language dictionaries.");
   }
+  if (Object.keys(body).length === 0) return [];
   const dictionary = body[baseLang];
   if (!isRecord(dictionary)) {
     throw new Error(`GET response must contain a "${baseLang}" dictionary.`);

@@ -16,10 +16,7 @@ export function defineConfig(config: ToolkitConfig): ToolkitConfig {
   return config;
 }
 
-function defaultInclude(cwd: string): string[] {
-  if (existsSync(path.join(cwd, "ClientApp", "src"))) {
-    return ["ClientApp/src/**/*.{js,jsx,ts,tsx}"];
-  }
+function defaultInclude(): string[] {
   return ["src/**/*.{js,jsx,ts,tsx}"];
 }
 
@@ -28,7 +25,7 @@ export function resolveConfig(raw: ToolkitConfig, cwd: string): ResolvedConfig {
   return {
     ...raw,
     cwd,
-    include: raw.include ?? defaultInclude(cwd),
+    include: raw.include ?? defaultInclude(),
     exclude: raw.exclude ?? [],
     functions: raw.functions ?? ["t"],
     hooks: raw.hooks ?? ["useTranslation"],
@@ -38,6 +35,7 @@ export function resolveConfig(raw: ToolkitConfig, cwd: string): ResolvedConfig {
     maxKeyLength: raw.maxKeyLength ?? 500,
     mockFile: raw.mockFile ?? ".i18n-keys-mock.json",
     translationsDir: raw.translationsDir ?? "Translations",
+    runtimeCatalog: raw.runtimeCatalog ?? "src/i18n.generated.js",
   };
 }
 

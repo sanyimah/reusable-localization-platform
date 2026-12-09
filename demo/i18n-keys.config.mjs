@@ -1,9 +1,10 @@
 export default {
   appId: "demo-app",
+  projectName: "Localization demo",
   api: {
     baseUrl: process.env.I18N_DEMO_API_URL ?? "http://127.0.0.1:4179",
     getUrl: (appId) => `/generics/translations/${encodeURIComponent(appId)}`,
-    postUrl: "/generics/translations",
+    postUrl: (appId) => `/generics/translations/${encodeURIComponent(appId)}`,
     batchSize: 1,
     parseExisting: (body) => {
       const english = body?.en;
@@ -13,6 +14,16 @@ export default {
       }
       return Object.keys(english);
     },
-    buildPayload: ([key]) => ({ key, value: key }),
+    buildPayload: (keys, appId, catalog = {}) => ({
+      appId,
+      strings: keys.map((key) => ({
+        key,
+        translations: Object.fromEntries(
+          Object.entries(catalog)
+            .filter(([, dictionary]) => typeof dictionary[key] === "string")
+            .map(([locale, dictionary]) => [locale, dictionary[key]]),
+        ),
+      })),
+    }),
   },
 };

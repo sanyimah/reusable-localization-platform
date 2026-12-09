@@ -54,6 +54,10 @@ describe("mock adapter", () => {
 });
 
 describe("default parseExisting", () => {
+  it("treats an empty app catalog as having no existing keys", () => {
+    expect(parseExisting({})).toEqual([]);
+  });
+
   it("reads keys from the English dictionary by default", () => {
     expect(parseExisting({ en: { Save: "Save", Cancel: null } })).toEqual([
       "Save",
@@ -153,9 +157,9 @@ describe("http adapter", () => {
   it("scans source, compares with GET, and posts only missing keys on apply", async () => {
     const cwd = await mkdtemp(path.join(os.tmpdir(), "i18n-keys-pipeline-"));
     try {
-      await mkdir(path.join(cwd, "ClientApp", "src"), { recursive: true });
+      await mkdir(path.join(cwd, "src"), { recursive: true });
       await writeFile(
-        path.join(cwd, "ClientApp", "src", "App.tsx"),
+        path.join(cwd, "src", "App.tsx"),
         [
           'import { useTranslation } from "react-i18next";',
           "export function App() {",

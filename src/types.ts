@@ -1,8 +1,12 @@
+import type { TranslationCatalog } from "./catalog.js";
+
 export interface KeyOccurrence {
   key: string;
   file: string;
   line: number;
   column: number;
+  start?: number;
+  end?: number;
   /** how it was found: "t", "i18n.t", "Trans", "declared" */
   via: string;
 }
@@ -33,14 +37,20 @@ export type BatchOutcome =
 export interface ApiAdapter {
   /** Return every key already registered for this app. */
   fetchExisting(appId: string): Promise<string[]>;
+  /** Return this app's locale dictionaries when the API supports catalog pulls. */
+  fetchCatalog?(appId: string): Promise<TranslationCatalog>;
   /** Register one batch of keys. Return `failed` for normal failures instead of throwing. */
-  register(keys: string[], appId: string): Promise<BatchOutcome>;
+  register(
+    keys: string[],
+    appId: string,
+    catalog?: TranslationCatalog,
+  ): Promise<BatchOutcome>;
   /** Keys per register() call. Defaults to one. */
   batchSize?: number;
   /** Parallel register() calls. Default 3. */
   concurrency?: number;
   /** Used for the pre-send preview. */
-  previewPayload?(keys: string[], appId: string): unknown;
+  previewPayload?(keys: string[], appId: string, catalog?: TranslationCatalog): unknown;
 }
 
 export interface HttpResponseLike {
@@ -61,11 +71,13 @@ export interface HttpApiConfig {
   baseLang?: string;
   /** Turn the GET response body into a flat list of existing keys. Defaults to the baseLang dictionary. */
   parseExisting?: (body: unknown) => string[];
+  /** Turn the GET response body into locale dictionaries. Defaults to locale-keyed objects. */
+  parseCatalog?: (body: unknown) => TranslationCatalog;
 
   /** Default: `/Generics/TranslationRequests` */
   postUrl?: string | ((appId: string) => string);
   /** REQUIRED. Build the POST body for a batch of keys. */
-  buildPayload: (keys: string[], appId: string) => unknown;
+  buildPayload: (keys: string[], appId: string, catalog?: TranslationCatalog) => unknown;
 
   /** Keys per POST. Defaults to one. */
   batchSize?: number;
@@ -81,6 +93,8 @@ export interface HttpApiConfig {
 }
 
 export interface ToolkitConfig {
+  /** Optional display name for logs and reports; appId remains the API identity. */
+  projectName?: string;
   appId?: string;
   include?: string[];
   exclude?: string[];
@@ -104,6 +118,8 @@ export interface ToolkitConfig {
   reportFile?: string;
   /** Output directory used by `generate`. Default "Translations". */
   translationsDir?: string;
+  /** Runtime catalog module updated by `generate`. */
+  runtimeCatalog?: string;
 }
 
 export interface ResolvedConfig extends ToolkitConfig {
@@ -118,6 +134,7 @@ export interface ResolvedConfig extends ToolkitConfig {
   maxKeyLength: number;
   mockFile: string;
   translationsDir: string;
+  runtimeCatalog: string;
 }
 
 export interface KeyIssue {
@@ -143,4 +160,24 @@ export interface RegisterSummary {
   duplicates: string[];
   failed: { key: string; error: string }[];
   skippedByLimit: string[];
+}
+
+export type SourceDiagnosticCategory = "spelling" | "grammar" | "unwrapped";
+
+export interface SourceDiagnostic {
+  category: SourceDiagnosticCategory;
+  file: string;
+  absoluteFile: string;
+  line: number;
+  column: number;
+  text: string;
+  codeLine: string;
+  message: string;
+  suggestions: string[];
+}
+
+export interface DiagnosticSnapshot {
+  issues: SourceDiagnostic[];
+  error?: string;
+  updatedAt?: string;
 }

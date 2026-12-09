@@ -1,10 +1,12 @@
 import type { ApiAdapter, RegisterSummary } from "./types.js";
+import type { TranslationCatalog } from "./catalog.js";
 
 export interface RegisterOptions {
   /** Max keys to register this run (use for first live tests). */
   limit?: number;
   /** false = plan only, make zero register() calls. */
   apply: boolean;
+  catalog?: TranslationCatalog;
   onProgress?: (done: number, total: number) => void;
 }
 
@@ -49,7 +51,7 @@ export async function registerKeys(
   await pool(batches, adapter.concurrency ?? 3, async (batch) => {
     let outcome;
     try {
-      outcome = await adapter.register(batch, appId);
+      outcome = await adapter.register(batch, appId, opts.catalog);
     } catch (err) {
       outcome = { status: "failed" as const, error: err instanceof Error ? err.message : String(err) };
     }

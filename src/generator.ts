@@ -8,15 +8,30 @@ type TranslateFn = typeof translate & {
   url?: string;
 };
 
-async function fetchJson(url: string): Promise<unknown> {
+class TranslationQuotaExceededError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "TranslationQuotaExceededError";
+  }
+}
+
+async function fetchJson(
+  url: string,
+): Promise<{ httpStatus: number; body: unknown }> {
   const response =
     typeof globalThis.fetch === "function"
       ? await globalThis.fetch(url)
       : await (await import("node-fetch")).default(url as any);
+  const httpStatus = Number((response as { status?: number }).status ?? 200);
   const text = await (response as { text: () => Promise<string> }).text();
   try {
-    return text ? JSON.parse(text) : undefined;
+    return { httpStatus, body: text ? JSON.parse(text) : undefined };
   } catch {
+    if (httpStatus === 429) {
+      throw new TranslationQuotaExceededError(
+        "MyMemory translation quota/rate limit reached.",
+      );
+    }
     throw new Error(`Invalid JSON response: ${text.slice(0, 120)}`);
   }
 }
@@ -72,6 +87,9 @@ interface GrammarMatch {
   message: string;
   offset: number;
   length: number;
+  issueType?: string;
+  ruleId?: string;
+  category?: string;
   replacements: GrammarReplacement[];
 }
 
@@ -260,6 +278,76 @@ function configureTranslateFromEnv(): void {
   if (url) t.url = url;
 }
 
+async function ensureFetchAvailable(): Promise<void> {
+  if (typeof globalThis.fetch === "function") return;
+  const { default: fetch } = await import("node-fetch");
+  Object.defineProperty(globalThis, "fetch", {
+    configurable: true,
+    writable: true,
+    value: fetch,
+  });
+}
+
+async function translateWithDeepL(text: string, target: string): Promise<string> {
+  const key = process.env.TRANSLATE_KEY?.trim();
+  if (!key) {
+    throw new Error("DeepL requires an API key. Set TRANSLATE_KEY in your environment.");
+  }
+
+  const endpoint = key.endsWith(":fx")
+    ? "https://api-free.deepl.com"
+    : "https://api.deepl.com";
+  const targetLanguage =
+    target === "zh" ? "ZH" : target === "pt" ? "PT-PT" : target.toUpperCase();
+  const response = await globalThis.fetch(`${endpoint}/v2/translate`, {
+    method: "POST",
+    headers: {
+      Authorization: `DeepL-Auth-Key ${key}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      text: [text],
+      source_lang: "EN",
+      target_lang: targetLanguage,
+    }),
+  });
+  const status = response.status;
+  const responseText = await response.text();
+
+  if (status === 429 || status === 456) {
+    throw new TranslationQuotaExceededError(
+      `DeepL translation quota/rate limit reached${responseText ? `: ${responseText.slice(0, 160)}` : ""}`,
+    );
+  }
+
+  let body: {
+    message?: string;
+    translations?: { text?: string }[];
+  };
+  try {
+    body = responseText ? JSON.parse(responseText) : {};
+  } catch {
+    if (!response.ok) {
+      throw new Error(
+        `DeepL translation failed (status ${status}): ${responseText.slice(0, 120)}`,
+      );
+    }
+    throw new Error(`Invalid DeepL response: ${responseText.slice(0, 120)}`);
+  }
+
+  if (!response.ok) {
+    throw new Error(
+      `DeepL translation failed (status ${status})${body.message ? `: ${body.message}` : ""}`,
+    );
+  }
+
+  const translatedText = body.translations?.[0]?.text;
+  if (typeof translatedText !== "string" || !translatedText.trim()) {
+    throw new Error("DeepL returned an empty or invalid translation.");
+  }
+  return translatedText;
+}
+
 function usesCustomTranslateService(): boolean {
   return Boolean(
     process.env.TRANSLATE_ENGINE?.trim() ||
@@ -271,32 +359,48 @@ function usesCustomTranslateService(): boolean {
 async function translateWithMyMemory(text: string, target: string): Promise<string> {
   const email =
     process.env.MYMEMORY_EMAIL?.trim() ||
-    process.env.TRANSLATE_EMAIL?.trim() ||
-    "you@example.com";
+    process.env.TRANSLATE_EMAIL?.trim();
   const params = new URLSearchParams({
     q: text,
     langpair: `en|${target}`,
   });
   if (email) params.set("de", email);
   const url = `https://api.mymemory.translated.net/get?${params.toString()}`;
-  const body = (await fetchJson(url)) as {
+  const { httpStatus, body: rawBody } = await fetchJson(url);
+  const body = rawBody as {
     responseData?: { translatedText?: string };
     responseStatus?: number | string;
     responseDetails?: string;
   };
-  const status = Number(body?.responseStatus ?? 200);
+  const status = Number(body?.responseStatus ?? httpStatus);
   const translatedText = body?.responseData?.translatedText;
-  if (status !== 200 || typeof translatedText !== "string" || !translatedText.trim()) {
-    const details =
-      typeof body?.responseDetails === "string" && body.responseDetails.trim()
-        ? `: ${body.responseDetails}`
-        : "";
-    throw new Error(`MyMemory translation failed (status ${status})${details}`);
+  const details =
+    typeof body?.responseDetails === "string" ? body.responseDetails.trim() : "";
+  if (
+    httpStatus === 429 ||
+    status === 429 ||
+    /quota|rate[\s-]*limit|request limit|usage limit|too many requests|all available free translations/i.test(
+      details,
+    )
+  ) {
+    throw new TranslationQuotaExceededError(
+      `MyMemory translation quota/rate limit reached${details ? `: ${details}` : ""}`,
+    );
+  }
+  if (
+    httpStatus < 200 ||
+    httpStatus >= 300 ||
+    status !== 200 ||
+    typeof translatedText !== "string" ||
+    !translatedText.trim()
+  ) {
+    const errorDetails = details ? `: ${details}` : "";
+    throw new Error(`MyMemory translation failed (status ${status})${errorDetails}`);
   }
   return decodeBasicEntities(translatedText);
 }
 
-async function checkWithLanguageTool(
+export async function checkWithLanguageTool(
   text: string,
   language: string,
 ): Promise<GrammarResult> {
@@ -338,6 +442,16 @@ async function checkWithLanguageTool(
       message: typeof match?.message === "string" ? match.message : "Grammar issue",
       offset: Number.isInteger(match?.offset) ? match.offset : 0,
       length: Number.isInteger(match?.length) ? match.length : 0,
+      issueType:
+        typeof match?.rule?.issueType === "string"
+          ? match.rule.issueType
+          : undefined,
+      ruleId:
+        typeof match?.rule?.id === "string" ? match.rule.id : undefined,
+      category:
+        typeof match?.rule?.category?.id === "string"
+          ? match.rule.category.id
+          : undefined,
       replacements: Array.isArray(match?.replacements)
         ? match.replacements
             .map((replacement: any) => ({ value: String(replacement?.value ?? "") }))
@@ -368,11 +482,27 @@ async function writeLocaleFiles(
     await writeFile(file, `${JSON.stringify(sorted, null, 2)}\n`, "utf8");
   }
 }
+
+async function writeRuntimeCatalog(
+  file: string,
+  english: LocaleFile,
+  targetFiles: Map<(typeof LOCALES)[number], LocaleFile>,
+): Promise<void> {
+  const catalogs = Object.fromEntries([
+    ["en", english],
+    ...LOCALES.map((locale) => [locale.file, targetFiles.get(locale)!]),
+  ]);
+  const output = `globalThis.__SWD_TRANSLATION_CATALOGS__ = ${JSON.stringify(catalogs, null, 2)};\n`;
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, output, "utf8");
+}
+
 export async function generateTranslationFiles(
   keys: Iterable<string>,
   cwd: string,
   translationsDir = "Translations",
   services?: GenerationServices,
+  runtimeCatalog = "src/i18n.generated.js",
 ): Promise<void> {
   configureTranslateFromEnv();
   const activeServices: Required<Pick<GenerationServices, "translateText" | "checkGrammar">> &
@@ -380,9 +510,16 @@ export async function generateTranslationFiles(
     translateText:
       services?.translateText ??
       (async (text, locale) => {
-        const translated = usesCustomTranslateService()
-          ? await translate(text, { from: "en", to: locale })
-          : await translateWithMyMemory(text, locale);
+        let translated: string;
+        if (usesCustomTranslateService()) {
+          await ensureFetchAvailable();
+          translated =
+            process.env.TRANSLATE_ENGINE?.trim().toLowerCase() === "deepl"
+              ? await translateWithDeepL(text, locale)
+              : await translate(text, { from: "en", to: locale });
+        } else {
+          translated = await translateWithMyMemory(text, locale);
+        }
         if (!translated.trim()) {
           throw new Error(
             `Translation service returned an empty ${locale} translation for ${JSON.stringify(text)}.`,
@@ -432,6 +569,7 @@ export async function generateTranslationFiles(
 
   await writeLocaleFiles(outputDirectory, englishFile, english, targetFiles);
 
+  let quotaExhausted = false;
   try {
     for (const key of newEnglishKeys) {
       renderProgress(progress, "Reviewing", "en", key);
@@ -448,8 +586,10 @@ export async function generateTranslationFiles(
     }
 
     for (const key of orderedKeys) {
+      if (quotaExhausted) break;
       const sourceText = english[key];
       for (const locale of LOCALES) {
+        if (quotaExhausted) break;
         const translations = targetFiles.get(locale)!;
         if (!Object.prototype.hasOwnProperty.call(translations, key)) {
           let translated: string | undefined;
@@ -467,6 +607,13 @@ export async function generateTranslationFiles(
               if (progress.enabled) {
                 clearProgress(progress);
                 process.stderr.write("\n");
+              }
+              if (err instanceof TranslationQuotaExceededError) {
+                quotaExhausted = true;
+                console.warn(
+                  `${err.message} Stopping further translations; completed locale files are saved, remaining translations are left missing, and generation will finish successfully.`,
+                );
+                break;
               }
               const recovery = activeServices.recoverTranslation
                 ? await activeServices.recoverTranslation(err, key, locale.file)
@@ -488,7 +635,8 @@ export async function generateTranslationFiles(
               );
             }
           }
-          translations[key] = translated!;
+          if (translated === undefined) break;
+          translations[key] = translated;
           advanceProgress(progress, "Translating", locale.file, key);
           await writeLocaleFiles(outputDirectory, englishFile, english, targetFiles);
         }
@@ -502,4 +650,9 @@ export async function generateTranslationFiles(
   }
 
   await writeLocaleFiles(outputDirectory, englishFile, english, targetFiles);
+  await writeRuntimeCatalog(
+    path.resolve(cwd, runtimeCatalog),
+    english,
+    targetFiles,
+  );
 }

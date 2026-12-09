@@ -68,7 +68,7 @@ describe("extractor", () => {
     expect(keysOf(code)).toEqual([]);
   });
 
-  it("does not extract JSX attributes or visible JSX text (only t() calls)", () => {
+  it("only extracts t() calls, not JSX attributes or visible JSX text", () => {
     const code = `
       const { t } = useTranslation();
       const component = (

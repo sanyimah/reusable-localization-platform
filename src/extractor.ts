@@ -141,9 +141,21 @@ export function extractFromSource(
     );
   };
 
-  const addKey = (key: string, node: ts.Node, via: string) => {
+  const addKey = (
+    key: string,
+    node: ts.Node,
+    via: string,
+    valueNode: ts.Node = node,
+  ) => {
     if (isIgnored(node) || BRACE_PLACEHOLDER_RE.test(key)) return;
-    keys.push({ key, file, via, ...posOf(node) });
+    keys.push({
+      key,
+      file,
+      via,
+      start: valueNode.getStart(sf),
+      end: valueNode.end,
+      ...posOf(node),
+    });
   };
 
   const addDynamic = (expr: ts.Expression, node: ts.Node) => {
@@ -159,7 +171,7 @@ export function extractFromSource(
   const handleArg = (arg: ts.Expression, via: string, node: ts.Node): void => {
     const n = unwrap(arg);
     const s = staticString(n);
-    if (s !== undefined) return addKey(s, node, via);
+    if (s !== undefined) return addKey(s, node, via, n);
     if (ts.isArrayLiteralExpression(n)) {
       for (const el of n.elements) handleArg(el, via, node); // t(["a", "b"]) fallback form
       return;
