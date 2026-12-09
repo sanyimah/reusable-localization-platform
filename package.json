@@ -1,5 +1,5 @@
 {
-  "name": "swd-translation-checker",
+  "name": "@sanyimah/swd-translation-checker",
   "publishConfig": {
     "registry": "https://npm.pkg.github.com"
   },
