@@ -190,7 +190,7 @@ describe("CLI", () => {
     expect(config).toMatch(/const appId = process\.env\.I18N_APP_ID \|\| "test-client-[0-9a-f-]+";/);
     expect(updatedEntrypoint).toContain('import "./i18n.generated.js";');
     expect(updatedEntrypoint).toContain(
-      'import { startTranslationDiagnosticsOverlay } from "swd-translation-checker/overlay";',
+      'import { startTranslationDiagnosticsOverlay } from "@sanyimah/swd-translation-checker/overlay";',
     );
     expect(updatedEntrypoint).toContain(
       "startTranslationDiagnosticsOverlay();",
@@ -284,7 +284,7 @@ describe("CLI", () => {
       'require("./i18n.generated.cjs");',
     );
     expect(readFileSync(path.join(cwd, "src", "main.cjs"), "utf8")).not.toContain(
-      "swd-translation-checker/overlay",
+      "@sanyimah/swd-translation-checker/overlay",
     );
     expect(
       readFileSync(path.join(cwd, "src", "i18n.generated.cjs"), "utf8"),

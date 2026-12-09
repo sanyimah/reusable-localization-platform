@@ -1,4 +1,4 @@
-# swd-translation-checker
+# @sanyimah/swd-translation-checker
 
 Set up runtime translations for a JavaScript or TypeScript app, scan its `src/`
 folder for existing `t("...")` calls, and generate per-language catalogs.
@@ -35,7 +35,7 @@ translation service.
 Run this from the client app folder (the folder containing its `package.json`):
 
 ```sh
-npm install swd-translation-checker@latest
+npm install @sanyimah/swd-translation-checker@latest
 ```
 
 For projects with a conventional `src/main.*` or `src/index.*` entrypoint,
@@ -46,13 +46,13 @@ or the entrypoint cannot be detected, use the manual setup command below.
 If npm reports a peer-dependency resolution error, retry with:
 
 ```sh
-npm install swd-translation-checker@latest --legacy-peer-deps
+npm install @sanyimah/swd-translation-checker@latest --legacy-peer-deps
 ```
 
 ## Quick start
 
 ```sh
-npm install swd-translation-checker@latest
+npm install @sanyimah/swd-translation-checker@latest
 ```
 
 The package's npm postinstall automatically creates
@@ -88,7 +88,7 @@ You can also run `npx i18n-keys init` manually to apply or retry setup.
 Import the runtime in the components where translations are needed:
 
 ```tsx
-import { t, setLocale } from "swd-translation-checker/runtime";
+import { t, setLocale } from "@sanyimah/swd-translation-checker/runtime";
 
 export function SaveButton() {
   return <button>{t("Save")}</button>;
@@ -98,7 +98,7 @@ setLocale("fr"); // optional: override browser language
 ```
 
 CommonJS projects can load the same runtime with
-`const { t, setLocale } = require("swd-translation-checker/runtime");`.
+`const { t, setLocale } = require("@sanyimah/swd-translation-checker/runtime");`.
 
 The runtime recognizes `en`, `fr`, `zh`, `es`, `de`, `it`, and `pt` (including
 regional browser tags such as `fr-CA`). Unsupported locales use English.

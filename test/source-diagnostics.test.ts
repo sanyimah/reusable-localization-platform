@@ -33,7 +33,7 @@ describe("source diagnostics", () => {
     temporaryDirectories.push(cwd);
     await mkdir(path.join(cwd, "src"), { recursive: true });
     const sourceFile = path.join(cwd, "src", "App.tsx");
-    const source = `import { t } from "swd-translation-checker/runtime";
+    const source = `import { t } from "@sanyimah/swd-translation-checker/runtime";
 export const App = () => (
   <main>
     <p>{t("Svae changes")}</p>

@@ -183,10 +183,10 @@ export function initializeProject(
   }
   if (
     overlayEnabled &&
-    !source.includes("swd-translation-checker/overlay")
+    !source.includes("@sanyimah/swd-translation-checker/overlay")
   ) {
     bootstraps.push(
-      'import { startTranslationDiagnosticsOverlay } from "swd-translation-checker/overlay";\n' +
+      'import { startTranslationDiagnosticsOverlay } from "@sanyimah/swd-translation-checker/overlay";\n' +
         "startTranslationDiagnosticsOverlay();\n",
     );
   }

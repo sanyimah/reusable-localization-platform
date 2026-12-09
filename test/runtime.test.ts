@@ -42,7 +42,7 @@ describe("runtime translations", () => {
 
   it("exposes the runtime to CommonJS consumers", () => {
     const require = createRequire(import.meta.url);
-    const runtime = require("swd-translation-checker/runtime");
+    const runtime = require("@sanyimah/swd-translation-checker/runtime");
     registerTranslations({ en: { Save: "Save" }, fr: { Save: "Enregistrer" } });
 
     runtime.setLocale("fr");

@@ -223,7 +223,7 @@ async function main(): Promise<number> {
         );
       }
       console.log(
-        'Use `import { t, setLocale } from "swd-translation-checker/runtime"` in UI files; source text is not rewritten.',
+        'Use `import { t, setLocale } from "@sanyimah/swd-translation-checker/runtime"` in UI files; source text is not rewritten.',
       );
       if (result.devWatchEnabled) {
         console.log("Live translation watching is enabled for `npm run dev`.");
