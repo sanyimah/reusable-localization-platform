@@ -83,6 +83,8 @@ export interface HttpApiConfig {
 }
 
 export interface ToolkitConfig {
+  /** Optional display name for logs and reports; appId remains the API identity. */
+  projectName?: string;
   appId?: string;
   include?: string[];
   exclude?: string[];

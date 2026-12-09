@@ -61,6 +61,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "demo": "npm run build && node demo/test-api.mjs --sync",
+    "demo:api": "node demo/test-api.mjs",
     "demo:sync": "npm run build && cd demo && node ../dist/cli.js sync --apply --yes",
     "test": "node scripts/test-node16.mjs run",
     "postinstall": "node scripts/postinstall.cjs",
@@ -79,6 +80,7 @@
   },
   "devDependencies": {
     "@types/node": "^20.14.0",
+    "sql.js": "^1.13.0",
     "vitest": "^2.1.0"
   }
 }

@@ -1,10 +1,10 @@
-import { readFileSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
+import { openTranslationStore } from "./sqlite-store.mjs";
 
 const appId = "demo-app";
-const dbFile = new URL("./.i18n-test-db.json", import.meta.url);
+const dbFile = fileURLToPath(new URL("./.i18n-test-db.sqlite", import.meta.url));
 const seedKeys = [
   "Active",
   "Customer Information",
@@ -15,31 +15,43 @@ const seedKeys = [
   "Welcome Back",
 ];
 
-const seedTranslations = {
-  en: Object.fromEntries(seedKeys.map((key) => [key, key])),
-  fr: { "Welcome Back": "Bon retour" },
-};
-
-function saveTranslations(translations) {
-  writeFileSync(dbFile, JSON.stringify(translations, null, 2) + "\n");
-}
-
-function readTranslations() {
-  return JSON.parse(readFileSync(dbFile, "utf8"));
-}
+const seedEntries = [
+  ...seedKeys.map((key) => ({ appId, key, value: key, locale: "en" })),
+  { appId, key: "Welcome Back", value: "Bon retour", locale: "fr" },
+  { appId: "demo-other-app", key: "Welcome Back", value: "Welcome Back", locale: "en" },
+  { appId: "demo-other-app", key: "Welcome Back", value: "Bon retour", locale: "fr" },
+];
 
 function respond(res, status, body) {
   res.writeHead(status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
 }
 
+function appIdFromPath(url, method) {
+  const match = url.pathname.match(/^\/generics\/translations\/([^/]+)$/);
+  if (!match) return undefined;
+  if (method !== "GET" && method !== "POST") return undefined;
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return undefined;
+  }
+}
+
+const store = await openTranslationStore(dbFile);
+for (const entry of seedEntries) store.addTranslation(entry.appId, entry);
+
 const server = createServer(async (req, res) => {
   try {
-    if (req.method === "GET" && req.url === `/generics/translations/${appId}`) {
-      return respond(res, 200, readTranslations());
+    const url = new URL(req.url ?? "/", "http://localhost");
+    const requestAppId = appIdFromPath(url, req.method);
+    if (!requestAppId) return respond(res, 404, { error: "Unknown endpoint or app" });
+
+    if (req.method === "GET") {
+      return respond(res, 200, store.getAppTranslations(requestAppId));
     }
 
-    if (req.method === "POST" && req.url === "/generics/translations") {
+    if (req.method === "POST") {
       req.setEncoding("utf8");
       let raw = "";
       for await (const chunk of req) raw += chunk;
@@ -50,21 +62,26 @@ const server = createServer(async (req, res) => {
       } catch {
         return respond(res, 400, { error: "Expected a JSON request body" });
       }
-      const { key, value } = payload ?? {};
-      if (typeof key !== "string" || !key.trim() || typeof value !== "string") {
-        return respond(res, 400, { error: "Expected a non-empty key and a string value" });
+      const { appId: payloadAppId, key, value, locale = "en" } = payload ?? {};
+      if (payloadAppId !== requestAppId) {
+        return respond(res, 400, { error: "appId must match the app in the request URL" });
+      }
+      if (
+        typeof key !== "string" ||
+        !key.trim() ||
+        typeof value !== "string" ||
+        typeof locale !== "string" ||
+        !locale.trim()
+      ) {
+        return respond(res, 400, { error: "Expected a non-empty key, locale, and string value" });
       }
 
-      const translations = readTranslations();
-      if (Object.hasOwn(translations.en, key)) {
+      const result = store.addTranslation(requestAppId, { key, value, locale });
+      if (result.status === "duplicate") {
         return respond(res, 409, { error: "Key already registered" });
       }
-      translations.en = { ...translations.en, [key]: value };
-      saveTranslations(translations);
-      return respond(res, 201, { key, value });
+      return respond(res, 201, { appId: requestAppId, key, value, locale });
     }
-
-    respond(res, 404, { error: "Unknown endpoint or app" });
   } catch (error) {
     console.error(error);
     respond(res, 500, { error: "Test database request failed" });
@@ -72,11 +89,17 @@ const server = createServer(async (req, res) => {
 });
 
 const sync = process.argv.includes("--sync");
-server.listen(sync ? 0 : 4179, "127.0.0.1", () => {
-  saveTranslations(seedTranslations);
+const configuredPort = Number(process.env.I18N_DEMO_API_PORT ?? 4179);
+const port = sync ? 0 : configuredPort;
+if (!sync && (!Number.isSafeInteger(port) || port < 0 || port > 65535)) {
+  throw new Error("I18N_DEMO_API_PORT must be an integer between 0 and 65535.");
+}
+
+server.listen(port, "127.0.0.1", () => {
   const baseUrl = `http://127.0.0.1:${server.address().port}`;
-  console.log(`Translation test API listening at ${baseUrl}`);
-  console.log("Seeded demo/.i18n-test-db.json");
+  console.log(`Local SQLite translation API listening at ${baseUrl}`);
+  console.log(`Database: ${dbFile}`);
+  console.log(`Records: ${JSON.stringify(store.counts())}`);
 
   if (sync) {
     const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
@@ -88,7 +111,7 @@ server.listen(sync ? 0 : 4179, "127.0.0.1", () => {
     child.on("error", (error) => console.error(error));
     child.on("close", (code) => {
       process.exitCode = code ?? 1;
-      server.close();
+      server.close(() => store.close());
     });
   }
 });

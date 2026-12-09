@@ -250,7 +250,10 @@ async function main(): Promise<number> {
   else if (typeof flags.since === "string")
     restrict = changedFiles(cwd, { since: flags.since });
 
-  console.log(`[${cfg.appId ?? "local"}] ${command}${restrict ? " (incremental)" : ""}`);
+  const projectLabel = cfg.projectName
+    ? `${cfg.projectName} (${cfg.appId ?? "local"})`
+    : cfg.appId ?? "local";
+  console.log(`[${projectLabel}] ${command}${restrict ? " (incremental)" : ""}`);
   if (command === "convert") {
     const files = await discoverFiles(cfg, restrict);
     let convertedCount = 0;
@@ -391,6 +394,7 @@ async function main(): Promise<number> {
     if (reportFile) {
       await writeJsonReport(path.resolve(cwd, reportFile), {
         appId,
+        projectName: cfg.projectName,
         command,
         applied,
         scan,
@@ -440,7 +444,7 @@ async function main(): Promise<number> {
 
   if (apply && process.stdin.isTTY && !flags.yes) {
     const ok = await confirm(
-      `\nRegister ${toSend.length} key(s) for "${appId}"? (y/N) `,
+      `\nRegister ${toSend.length} key(s) for "${projectLabel}"? (y/N) `,
     );
     if (!ok) {
       console.log("Aborted.");

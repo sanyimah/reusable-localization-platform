@@ -270,13 +270,186 @@ filter dynamic usages by regular expression.
 | 1 | Key errors, dynamic-key errors, failed registrations, or declined confirmation |
 | 2 | Usage, config, git, or fetch error |
 
-## Legacy API adapter
+## Configure a shared translations API
 
-`check` and `sync` remain available for existing API workflows. If you already
-have an API client, provide an `adapter` in the config. An adapter implements:
+The optional `check` and `sync` commands connect an app to an API that you
+provide. The toolkit does not create or host that API or its production
+database. The built-in HTTP adapter supports a configurable GET and POST
+contract; if your API has a different workflow, implement the `ApiAdapter`
+interface instead.
 
-- `fetchExisting(appId)`: return all existing keys as a flat `string[]`.
-- `register(keys, appId)`: register one batch and return `registered`,
-  `duplicate`, or `failed`.
+### 1. Give each application a stable ID
 
-See the exported `ApiAdapter` type for the full interface.
+In the application folder, create or update `i18n-keys.config.mjs`. Each
+application using the service needs its own stable `appId`. `projectName` is
+only a friendly label for CLI output and reports; it is not used as the
+identity. Keep API credentials in the app's `.env`, not in source control:
+
+```env
+TRANSLATIONS_API_URL=https://translations.example.com
+TRANSLATIONS_API_TOKEN=replace-with-a-secret-token
+```
+
+```js
+export default {
+  appId: "customer-portal-prod",
+  projectName: "Customer Portal",
+  api: {
+    baseUrl: process.env.TRANSLATIONS_API_URL,
+    headers: () => ({
+      Authorization: `Bearer ${process.env.TRANSLATIONS_API_TOKEN}`,
+    }),
+    getUrl: (appId) =>
+      `/v1/apps/${encodeURIComponent(appId)}/strings`,
+    postUrl: (appId) =>
+      `/v1/apps/${encodeURIComponent(appId)}/strings`,
+    // The CLI's default GET parser reads keys from body.en.
+    // Supply parseExisting if your API returns a different shape.
+    buildPayload: (keys, appId) => ({
+      appId,
+      strings: keys.map((key) => ({
+        key,
+        locale: "en",
+        value: key,
+      })),
+    }),
+  },
+};
+```
+
+The GET endpoint should return this app's existing keys. By default, the
+response must contain a language dictionary, for example:
+
+```json
+{
+  "en": {
+    "Save": "Save",
+    "cumbersome": "cumbersome"
+  }
+}
+```
+
+The adapter compares the `en` dictionary's keys with strings found in the
+application's source. If your API returns another format, configure
+`parseExisting(body)` to return a flat `string[]` of the app's existing source
+keys. The `buildPayload(keys, appId)` callback controls the POST body, and
+`getUrl` / `postUrl` control the endpoints.
+
+### 2. Implement global deduplication in the API/database
+
+The server—not the CLI—must make shared records and app membership reliable.
+A relational model can use:
+
+```text
+strings
+  id | source_text                 UNIQUE(source_text)
+
+translations
+  id | string_id | locale | value UNIQUE(string_id, locale, value)
+
+app_strings
+  app_id | string_id               UNIQUE(app_id, string_id)
+
+app_translations
+  app_id | string_id | locale | translation_id
+  UNIQUE(app_id, string_id, locale)
+```
+
+If source strings can be in different languages, include the source locale in
+the identity/uniqueness rule. If identical text can have different meanings
+because of context, include a context identifier too; only deduplicate records
+that are semantically interchangeable.
+
+For each POST, the API should:
+
+1. Validate the app identity and each key, locale, and value.
+2. Find or create the shared source-string record.
+3. Find or create the shared translation record for that source, locale, and
+   exact translated value.
+4. Link the app to the source string and translation in a transaction.
+
+If the source and translation already exist globally but this app has not used
+them, create the app links and report success. If the same app already has an
+entry for that source and locale, treat it as a duplicate or an idempotent
+success. Use database uniqueness constraints and conflict-safe inserts/upserts
+so simultaneous requests cannot create duplicate rows. Return `409 Conflict`
+if you want the CLI to report an already-associated entry as a duplicate; the
+HTTP adapter treats `409` as duplicate by default.
+
+Do not treat `appId` by itself as authorization: authenticate the caller and
+verify that its credentials are allowed to read or write that app. The demo
+server is local-only and intentionally does not implement authentication.
+
+GET must filter by the requested `appId` and return only entries associated
+with that app. For example, if two apps both use `"cumbersome" → "lourd"` in
+French, keep one source row and one French translation row, with links to both
+apps. A third app must not receive that string unless it is linked to it.
+Different values for the same source and locale are distinct translation
+records; the API should follow your product's policy for whether an app may
+choose among variants.
+
+### 3. Check and push keys
+
+Run commands from the application folder so its config and `.env` are loaded:
+
+```sh
+# Fetch existing keys and preview the difference. Does not write to the API.
+npx i18n-keys check
+
+# Preview the POST payload and planned registrations.
+npx i18n-keys sync
+
+# Push missing source keys and their configured source-locale values.
+npx i18n-keys sync --apply
+```
+
+Use `--limit 1` for a cautious first live push, and `--yes` to skip the
+interactive confirmation prompt in automation. The CLI scans translation calls
+according to the configured scanner options; customize `include`, `functions`,
+and related config for a different source tree or translation library.
+
+**Scope:** `check` and `sync` GET the app's existing keys to compare with the
+source scan, and `sync --apply` POSTs missing keys. They do not download all
+locale values from the API into `Translations/` or the runtime catalog. Use
+your API's client or a separate export/import step for pulling full translated
+catalogs. The independent `generate` command creates local locale files and
+uses its configured translation provider; it does not use this API workflow.
+
+### 4. Try the local SQLite API
+
+This repository includes a local SQLite-backed API for testing app-scoped
+POST/GET requests and shared records. It listens only on `127.0.0.1`; it is for
+development, not production authentication or deployment. Start it with:
+
+```sh
+npm run demo:api
+```
+
+The API listens at `http://127.0.0.1:4179` and stores data in the ignored
+`demo/.i18n-test-db.sqlite` file. It seeds the same source string and French
+translation for two app IDs. Test app-scoped retrieval and submission with
+PowerShell:
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:4179/generics/translations/demo-app
+
+$body = @{
+  appId = "new-demo-app"
+  key = "Welcome Back"
+  value = "Bon retour"
+  locale = "fr"
+} | ConvertTo-Json
+Invoke-RestMethod -Method Post `
+  -Uri http://127.0.0.1:4179/generics/translations/new-demo-app `
+  -ContentType "application/json" -Body $body
+```
+
+The POST adds app links when the shared source and translation already exist.
+Restarting the server preserves database records. Run `npm run demo` to build
+and exercise the API with the CLI. For a real service, implement
+authentication and equivalent uniqueness and app-scoping rules in your
+production database.
+
+If you already have a client implementation instead of an HTTP API, configure
+`adapter` with `fetchExisting(appId)` and `register(keys, appId)`; see the
+exported `ApiAdapter` type.
