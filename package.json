@@ -1,6 +1,6 @@
 {
   "name": "swd-translation-checker",
-  "version": "0.1.21",
+  "version": "0.1.22",
   "description": "Sets up runtime translations and locale generation for JavaScript and TypeScript projects.",
   "keywords": [
     "i18n",
