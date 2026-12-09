@@ -23,15 +23,15 @@ if (!appDirectory || !existsSync(path.join(appDirectory, "package.json"))) {
     );
     if (result.hooksAdded.length) {
       console.log(
-        `[swd-translation-checker] Added generation hooks: ${result.hooksAdded.join(", ")}.`,
+        `[swd-translation-checker] Added translation preparation hooks: ${result.hooksAdded.join(", ")}.`,
       );
     } else if (result.hooksReady) {
       console.log(
-        "[swd-translation-checker] Generation is already included in your app scripts.",
+        "[swd-translation-checker] Translation preparation is already included in your app scripts.",
       );
     } else {
       console.warn(
-        "[swd-translation-checker] No supported app script was found. Run `npx i18n-keys generate` before your app command.",
+        "[swd-translation-checker] No supported app script was found. Run `npx i18n-keys prepare` before your app command.",
       );
     }
     if (result.devWatchEnabled) {

@@ -1,5 +1,6 @@
 import type { ApiAdapter, BatchOutcome, HttpApiConfig, HttpResponseLike } from "./types.js";
 import { parseExisting } from "./parse.js";
+import { parseTranslationCatalog } from "./catalog.js";
 import nodeFetch from "node-fetch";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -108,9 +109,37 @@ export function createHttpAdapter(cfg: HttpApiConfig): ApiAdapter {
       return keys;
     },
 
-    async register(keys, appId): Promise<BatchOutcome> {
+    async fetchCatalog(appId) {
+      const p = cfg.getUrl ? cfg.getUrl(appId) : `/api/GetTranslations/${encodeURIComponent(appId)}`;
+      const res = await send("GET", joinUrl(cfg.baseUrl, p));
+      if (res.status < 200 || res.status >= 300) {
+        throw new Error(`GET ${p} failed with HTTP ${res.status}: ${snippet(res.body)}`);
+      }
+      const catalog = cfg.parseCatalog
+        ? cfg.parseCatalog(res.body)
+        : parseTranslationCatalog(res.body);
+      if (
+        !catalog ||
+        typeof catalog !== "object" ||
+        Object.values(catalog).some(
+          (dictionary) =>
+            !dictionary ||
+            typeof dictionary !== "object" ||
+            Object.values(dictionary).some((value) => typeof value !== "string"),
+        )
+      ) {
+        throw new Error("parseCatalog() must return locale dictionaries of string values.");
+      }
+      return catalog;
+    },
+
+    async register(keys, appId, catalog): Promise<BatchOutcome> {
       try {
-        const res = await send("POST", joinUrl(cfg.baseUrl, postPath(appId)), cfg.buildPayload(keys, appId));
+        const res = await send(
+          "POST",
+          joinUrl(cfg.baseUrl, postPath(appId)),
+          cfg.buildPayload(keys, appId, catalog),
+        );
         if (isDuplicate(res)) return { status: "duplicate" };
         if (isSuccess(res)) return { status: "registered" };
         return { status: "failed", error: `HTTP ${res.status}: ${snippet(res.body)}`, httpStatus: res.status };
@@ -119,7 +148,7 @@ export function createHttpAdapter(cfg: HttpApiConfig): ApiAdapter {
       }
     },
 
-    previewPayload: (keys, appId) => cfg.buildPayload(keys, appId),
+    previewPayload: (keys, appId, catalog) => cfg.buildPayload(keys, appId, catalog),
   };
 }
 

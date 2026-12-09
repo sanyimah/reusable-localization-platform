@@ -2,7 +2,8 @@
 
 Set up runtime translations for a JavaScript or TypeScript app, scan its `src/`
 folder for existing `t("...")` calls, and generate per-language catalogs.
-Translation generation does not connect to your app's API or database.
+Optional API preparation pulls and pushes app-scoped catalogs to your configured
+translation service.
 
 ## Features
 
@@ -10,8 +11,8 @@ Translation generation does not connect to your app's API or database.
 - Exports `t()` and `setLocale()` from the package runtime entrypoint.
 - Detects the browser language and falls back to English, then to the original
   key when no English value exists.
-- Adds generation hooks to existing npm `dev`, `start`, `build`, `serve`, and
-  `preview` scripts without replacing their commands.
+- Adds preparation hooks to `dev`/`start` and generation hooks to `build`,
+  `serve`, and `preview` without replacing their commands.
 - Preserves JSX and source text; setup only adds a generated-catalog bootstrap
   import to the detected app entrypoint.
 - Converts plain JSX child text to calls to an existing translation function
@@ -54,14 +55,22 @@ npm install swd-translation-checker@latest --legacy-peer-deps
 npm install swd-translation-checker@latest
 ```
 
-The package's npm postinstall automatically creates the scanner config, adds
-the generated-catalog bootstrap to a detected entrypoint under `src/`, and adds
-`i18n-keys generate` before existing `dev`, `start`, `build`, `serve`, and
-`preview` commands. It wraps `npm run dev` with the original dev command plus a
-source watcher; the original command is retained as an internal npm script.
-When a `.js`, `.jsx`, `.ts`, or `.tsx` file changes under `src/`, the watcher
-regenerates missing translations and updates the runtime catalog for the
-framework's normal hot reload. If the entrypoint is not detected, specify it with
+The package's npm postinstall automatically creates
+`i18n-keys.config.mjs` with a stable app ID, adds the generated-catalog bootstrap
+to a detected entrypoint under `src/`, and prepares existing app scripts.
+Before `dev` and `start`, `i18n-keys prepare` pulls this app's API catalog when
+`TRANSLATIONS_API_URL` is configured, merges it into local locale files,
+generates missing translations, and pushes new strings/translations to the API.
+Without an API URL, it still generates local catalogs. Build, serve, and preview
+scripts retain the local generation hook.
+
+The package wraps `npm run dev` with the original dev command plus a source
+watcher; the original command is retained as an internal npm script. When a
+`.js`, `.jsx`, `.ts`, or `.tsx` file changes under `src/`, the watcher repeats
+the preparation flow and updates the runtime catalog for normal hot reload. Set
+`TRANSLATIONS_API_URL` and, when needed, `TRANSLATIONS_API_TOKEN` in the app's
+`.env`; the generated app ID can be overridden with `I18N_APP_ID`. If the
+entrypoint is not detected, specify it with
 `npx i18n-keys init --entry src/path/to/main.tsx`.
 
 For ESM projects with a `dev` script, setup also adds a development-only source
@@ -153,14 +162,16 @@ translations before shipping.
 
 ## Configure
 
-`npx i18n-keys init` creates `i18n-keys.config.json`. Its defaults scan only
-direct `t()` calls in `src/`; customize the paths and output directory as
-needed:
+`npx i18n-keys init` creates `i18n-keys.config.mjs`. It scans direct `t()` calls
+in `src/` and includes an optional generic API adapter using
+`TRANSLATIONS_API_URL`. The initializer assigns a stable app ID; override it
+with `I18N_APP_ID` if needed. Customize the paths, endpoints, or request and
+response callbacks for a different API. The generated default uses the same
+contract as the local SQLite demo:
 
 ```js
-import { defineConfig } from "swd-translation-checker";
-
-export default defineConfig({
+export default {
+  appId: "your-generated-stable-app-id",
   include: ["src/**/*.{js,jsx,ts,tsx}"],
   exclude: ["**/*.test.*", "**/*.stories.*", "**/*.generated.*"],
   functions: ["t"],
@@ -170,17 +181,38 @@ export default defineConfig({
   dynamicKeys: "warn",
   translationsDir: "Translations",
   runtimeCatalog: "src/i18n.generated.js",
-});
+  api: process.env.TRANSLATIONS_API_URL
+    ? {
+        baseUrl: process.env.TRANSLATIONS_API_URL,
+        getUrl: (id) => `/generics/translations/${encodeURIComponent(id)}`,
+        postUrl: (id) => `/generics/translations/${encodeURIComponent(id)}`,
+        buildPayload: (keys, appId, catalog) => ({
+          appId,
+          strings: keys.map((key) => ({
+            key,
+            translations: Object.fromEntries(
+              Object.entries(catalog)
+                .filter(([, values]) => typeof values[key] === "string")
+                .map(([locale, values]) => [locale, values[key]]),
+            ),
+          })),
+        }),
+      }
+    : undefined,
+};
 ```
 
-The CLI also supports JavaScript and JSON config files. The generator does not
-need `appId`, API credentials, or an API section.
+The CLI also supports TypeScript and JSON config files. Local generation does
+not require an API URL; API preparation is skipped until one is configured.
 
 ## Usage
 
 ```sh
 # Generate or update locale JSON files.
 npx i18n-keys generate
+
+# Pull API translations, generate missing locale values, then push new entries.
+npx i18n-keys prepare
 
 # Skip translation requests and use English placeholders.
 npx i18n-keys generate --skip-translation
@@ -192,7 +224,7 @@ npx i18n-keys scan
 npx i18n-keys convert
 npx i18n-keys convert --apply
 
-# Legacy API workflow (optional).
+# Compare scanned keys with the API.
 npx i18n-keys check
 ```
 
@@ -207,9 +239,11 @@ applying conversions to create or update locale files.
 translation service can be configured interactively at runtime, or by setting
 `MYMEMORY_EMAIL` / `TRANSLATE_EMAIL` for MyMemory, or `TRANSLATE_ENGINE`,
 `TRANSLATE_KEY`, and optionally `TRANSLATE_URL` to use a custom provider via
-the `translate` package. The legacy `check` and `sync` commands still use their
-configured API or `--mock` adapter; they are separate from the per-locale
-generator.
+the `translate` package. `check` compares scanned keys with the API, and `sync`
+pushes missing keys. `prepare` pulls this app's locale catalog, updates local
+locale files, generates missing values, then pushes new entries. Configure
+`parseCatalog` and `buildPayload` for APIs with custom request or response
+formats.
 
 ## Key detection
 
@@ -262,6 +296,9 @@ filter dynamic usages by regular expression.
 
 `--staged` and `--since` limit the source scan.
 
+`prepare` is also run automatically before `dev` and `start`. If no API URL is
+configured, it generates local locale files and skips remote sync.
+
 ### Exit codes
 
 | Code | Meaning |
@@ -272,18 +309,17 @@ filter dynamic usages by regular expression.
 
 ## Configure a shared translations API
 
-The optional `check` and `sync` commands connect an app to an API that you
-provide. The toolkit does not create or host that API or its production
-database. The built-in HTTP adapter supports a configurable GET and POST
-contract; if your API has a different workflow, implement the `ApiAdapter`
-interface instead.
+The optional API adapter connects to a service that you provide. The toolkit
+does not create or host a production API or database. The generated config
+provides a generic GET/POST contract; change its URLs, `parseCatalog`, or
+`buildPayload` when your API uses a different format. For a completely
+different workflow, implement the `ApiAdapter` interface instead.
 
-### 1. Give each application a stable ID
+### 1. Configure each application
 
-In the application folder, create or update `i18n-keys.config.mjs`. Each
-application using the service needs its own stable `appId`. `projectName` is
-only a friendly label for CLI output and reports; it is not used as the
-identity. Keep API credentials in the app's `.env`, not in source control:
+Install creates `i18n-keys.config.mjs` with a stable app ID and generic API
+callbacks. The app ID can be overridden with `I18N_APP_ID`. Set the service
+URL and optional bearer token in the app's `.env`:
 
 ```env
 TRANSLATIONS_API_URL=https://translations.example.com
@@ -299,26 +335,24 @@ export default {
     headers: () => ({
       Authorization: `Bearer ${process.env.TRANSLATIONS_API_TOKEN}`,
     }),
-    getUrl: (appId) =>
-      `/v1/apps/${encodeURIComponent(appId)}/strings`,
-    postUrl: (appId) =>
-      `/v1/apps/${encodeURIComponent(appId)}/strings`,
-    // The CLI's default GET parser reads keys from body.en.
-    // Supply parseExisting if your API returns a different shape.
-    buildPayload: (keys, appId) => ({
+    getUrl: (appId) => `/v1/apps/${encodeURIComponent(appId)}/translations`,
+    postUrl: (appId) => `/v1/apps/${encodeURIComponent(appId)}/translations`,
+    buildPayload: (keys, appId, catalog) => ({
       appId,
       strings: keys.map((key) => ({
         key,
-        locale: "en",
-        value: key,
+        translations: Object.fromEntries(
+          Object.entries(catalog)
+            .filter(([, dictionary]) => typeof dictionary[key] === "string")
+            .map(([locale, dictionary]) => [locale, dictionary[key]]),
+        ),
       })),
     }),
   },
 };
 ```
 
-The GET endpoint should return this app's existing keys. By default, the
-response must contain a language dictionary, for example:
+The GET endpoint should return this app's locale dictionaries, for example:
 
 ```json
 {
@@ -329,11 +363,10 @@ response must contain a language dictionary, for example:
 }
 ```
 
-The adapter compares the `en` dictionary's keys with strings found in the
-application's source. If your API returns another format, configure
-`parseExisting(body)` to return a flat `string[]` of the app's existing source
-keys. The `buildPayload(keys, appId)` callback controls the POST body, and
-`getUrl` / `postUrl` control the endpoints.
+`prepare` merges these dictionaries into `Translations/` before generating
+missing local values. Configure `parseCatalog(body)` when your GET response
+uses another shape. `buildPayload(keys, appId, catalog)` controls the POST
+body; `getUrl` and `postUrl` configure the endpoints.
 
 ### 2. Implement global deduplication in the API/database
 
@@ -388,7 +421,7 @@ Different values for the same source and locale are distinct translation
 records; the API should follow your product's policy for whether an app may
 choose among variants.
 
-### 3. Check and push keys
+### 3. Prepare, check, and push keys
 
 Run commands from the application folder so its config and `.env` are loaded:
 
@@ -401,6 +434,9 @@ npx i18n-keys sync
 
 # Push missing source keys and their configured source-locale values.
 npx i18n-keys sync --apply
+
+# Pull API catalogs, generate missing translations, then push new entries.
+npx i18n-keys prepare
 ```
 
 Use `--limit 1` for a cautious first live push, and `--yes` to skip the
@@ -408,12 +444,10 @@ interactive confirmation prompt in automation. The CLI scans translation calls
 according to the configured scanner options; customize `include`, `functions`,
 and related config for a different source tree or translation library.
 
-**Scope:** `check` and `sync` GET the app's existing keys to compare with the
-source scan, and `sync --apply` POSTs missing keys. They do not download all
-locale values from the API into `Translations/` or the runtime catalog. Use
-your API's client or a separate export/import step for pulling full translated
-catalogs. The independent `generate` command creates local locale files and
-uses its configured translation provider; it does not use this API workflow.
+`prepare` runs automatically before `dev` and `start`, and when watched source
+files change during `dev`. It expects a locale-dictionary GET response and a
+POST handler accepting app-scoped keys with their locale values. Without an
+API URL, it runs local generation only.
 
 ### 4. Try the local SQLite API
 
@@ -450,6 +484,12 @@ Restarting the server preserves database records. Run `npm run demo` to build
 and exercise the API with the CLI. For a real service, implement
 authentication and equivalent uniqueness and app-scoping rules in your
 production database.
+
+To connect an initialized test app to this local server, set
+`TRANSLATIONS_API_URL=http://127.0.0.1:4179` in that app's `.env`. Its generated
+API config already uses the demo routes and payload shape, so `npm run dev` or
+`npm start` will pull, generate, and push automatically while the API server is
+running. Override the app ID with `I18N_APP_ID` if desired.
 
 If you already have a client implementation instead of an HTTP API, configure
 `adapter` with `fetchExisting(appId)` and `register(keys, appId)`; see the

@@ -54,6 +54,10 @@ describe("mock adapter", () => {
 });
 
 describe("default parseExisting", () => {
+  it("treats an empty app catalog as having no existing keys", () => {
+    expect(parseExisting({})).toEqual([]);
+  });
+
   it("reads keys from the English dictionary by default", () => {
     expect(parseExisting({ en: { Save: "Save", Cancel: null } })).toEqual([
       "Save",

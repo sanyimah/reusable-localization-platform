@@ -12,6 +12,7 @@ import { runDevWithTranslationWatch } from "./dev-runner.js";
 import { changedFiles, discoverFiles, scanProject } from "./scanner.js";
 import { convertJsxText } from "./converter.js";
 import { loadConfig } from "./config.js";
+import { mergeTranslationCatalog, readTranslationCatalog } from "./catalog.js";
 import { diffKeys } from "./differ.js";
 import { createHttpAdapter } from "./http-adapter.js";
 import { createMockAdapter } from "./mock-adapter.js";
@@ -34,11 +35,12 @@ Usage:
   i18n-keys generate [options]   Scan t() strings in src/, review new English strings, translate missing strings, and write locale files
   i18n-keys watch [options]      Watch src/ and regenerate translations when source files change
   i18n-keys dev                  Run the app with live translation watching and source diagnostics
+  i18n-keys prepare              Pull API translations, generate missing locales, and push missing entries
   i18n-keys convert [options]    Preview wrapping plain JSX text in a translation function
   i18n-keys scan  [options]     Discover keys. No network.
   i18n-keys check [options]     Scan + compare with the API. Never writes.
   i18n-keys sync  [options]     Scan + compare + register missing keys.
-  i18n-keys init [--entry <path>] Set up src/ scanning, runtime catalogs, and npm lifecycle hooks
+  i18n-keys init [--entry <path>] Set up src/ scanning, runtime catalogs, API config, and npm lifecycle hooks
 
 Options:
   --config <file>   Config path (default: i18n-keys.config.*)
@@ -145,6 +147,44 @@ async function configureCustomTranslation(): Promise<void> {
   }
 }
 
+async function generateTranslations(
+  keys: string[],
+  cwd: string,
+  cfg: ResolvedConfig,
+  translationsDir = cfg.translationsDir,
+  skipTranslation = false,
+): Promise<void> {
+  const { generateTranslationFiles } = await import("./generator.js");
+  const services = skipTranslation
+    ? {
+        translateText: async (text: string) => text,
+        recoverTranslation: async () => "abort" as const,
+      }
+    : process.stdin.isTTY
+      ? {
+          recoverTranslation: async (error: Error, key: string, locale: string) => {
+            console.error(
+              `\nTranslation failed for ${locale} ${JSON.stringify(key)}: ${error.message}`,
+            );
+            const action = (
+              await ask(
+                "Choose: [r]etry, [c]onfigure service/key, [s]kip this string (use English), [a]bort: ",
+              )
+            ).toLowerCase();
+            if (action === "r" || action === "retry") return "retry" as const;
+            if (action === "s" || action === "skip") return "skip" as const;
+            if (action === "c" || action === "configure") {
+              await configureCustomTranslation();
+              return "configure" as const;
+            }
+            return "abort" as const;
+          },
+        }
+      : undefined;
+  await generateTranslationFiles(keys, cwd, translationsDir, services, cfg.runtimeCatalog);
+  console.log(`\nLocale files written to ${translationsDir}.`);
+}
+
 async function main(): Promise<number> {
   const { flags, positional } = parseArgs(process.argv.slice(2));
   const command = positional[0];
@@ -169,17 +209,17 @@ async function main(): Promise<number> {
       );
       console.log(
         result.configCreated
-          ? "Created i18n-keys.config.json configured for src/ scanning."
+          ? "Created i18n-keys.config.mjs with src/ scanning and an optional API configuration."
           : "Preserved the existing i18n-keys config; verify its scan and runtime catalog paths.",
       );
       console.log(`Bootstrapped runtime catalogs in ${result.entrypoint}.`);
       if (result.hooksAdded.length) {
-        console.log(`Added generation hooks: ${result.hooksAdded.join(", ")}.`);
+        console.log(`Added translation preparation hooks: ${result.hooksAdded.join(", ")}.`);
       } else if (result.hooksReady) {
-        console.log("Generation is already included in your app scripts.");
+        console.log("Translation preparation is already included in your app scripts.");
       } else {
         console.log(
-          "No supported app script was found to hook. Run `npx i18n-keys generate` before your app command.",
+          "No supported app script was found to hook. Run `npx i18n-keys prepare` before your app command.",
         );
       }
       console.log(
@@ -198,7 +238,7 @@ async function main(): Promise<number> {
     }
   }
 
-  if (!["generate", "watch", "dev", "convert", "scan", "check", "sync"].includes(command)) {
+  if (!["generate", "prepare", "watch", "dev", "convert", "scan", "check", "sync"].includes(command)) {
     console.error(`Unknown command: ${command}\n`);
     console.log(HELP);
     return 2;
@@ -219,11 +259,11 @@ async function main(): Promise<number> {
   const cfg = await loadConfig(
     cwd,
     flags.config as string | undefined,
-    ["scan", "generate", "watch", "dev", "convert"].includes(command),
+    ["scan", "generate", "prepare", "watch", "dev", "convert"].includes(command),
   );
 
   if (command === "watch") {
-    if (!flags["no-initial"]) await runGenerateForWatcher(cwd);
+    if (!flags["no-initial"]) await runPrepareForWatcher(cwd);
     await watchForTranslationChanges(cwd, cfg);
     return 0;
   }
@@ -294,6 +334,56 @@ async function main(): Promise<number> {
   if (cfg.dynamicKeys === "error" && scan.dynamic.length) exitCode = 1;
   if (scan.issues.some((i) => i.level === "error")) exitCode = 1;
 
+  if (command === "prepare") {
+    const keys = [...scan.keys.keys()];
+    const apiConfigured = Boolean(cfg.api?.baseUrl || cfg.adapter);
+    if (!apiConfigured) {
+      console.log(
+        "\nAPI sync skipped; set TRANSLATIONS_API_URL in .env to enable API pull and push.",
+      );
+      await generateTranslations(keys, cwd, cfg);
+      return exitCode;
+    }
+    if (!cfg.appId) {
+      throw new Error("Config error: `appId` is required for automatic API sync.");
+    }
+    const adapter = pickAdapter(cfg, false);
+    let remoteCatalog: Record<string, Record<string, string>> = {};
+    if (adapter.fetchCatalog) {
+      remoteCatalog = await adapter.fetchCatalog(cfg.appId);
+      await mergeTranslationCatalog(cwd, cfg.translationsDir, remoteCatalog);
+      console.log(`Pulled API translations into ${cfg.translationsDir}.`);
+    }
+
+    await generateTranslations(keys, cwd, cfg);
+    const localCatalog = await readTranslationCatalog(cwd, cfg.translationsDir);
+    let toRegister: string[];
+    if (adapter.fetchCatalog) {
+      toRegister = keys.filter((key) =>
+        Object.entries(localCatalog).some(
+          ([locale, dictionary]) =>
+            typeof dictionary[key] === "string" &&
+            remoteCatalog[locale]?.[key] === undefined,
+        ),
+      );
+    } else {
+      const existing = await adapter.fetchExisting(cfg.appId);
+      toRegister = diffKeys(keys, existing).missing;
+    }
+
+    if (toRegister.length) {
+      const summary = await registerKeys(adapter, cfg.appId, toRegister, {
+        apply: true,
+        catalog: localCatalog,
+      });
+      printRegister(summary, true);
+      if (summary.failed.length) exitCode = 1;
+    } else {
+      console.log("\nAPI translations are already up to date.");
+    }
+    return exitCode;
+  }
+
   if (command === "generate") {
     const keys = [...scan.keys.keys()];
     const skipTranslation = !!flags["skip-translation"];
@@ -307,41 +397,7 @@ async function main(): Promise<number> {
       typeof flags["translations-dir"] === "string"
         ? flags["translations-dir"]
         : cfg.translationsDir;
-    const { generateTranslationFiles } = await import("./generator.js");
-    const services = skipTranslation
-      ? {
-          translateText: async (text: string) => text,
-          recoverTranslation: async () => "abort" as const,
-        }
-      : process.stdin.isTTY
-        ? {
-            recoverTranslation: async (error: Error, key: string, locale: string) => {
-              console.error(
-                `\nTranslation failed for ${locale} ${JSON.stringify(key)}: ${error.message}`,
-              );
-              const action = (
-                await ask(
-                  "Choose: [r]etry, [c]onfigure service/key, [s]kip this string (use English), [a]bort: ",
-                )
-              ).toLowerCase();
-              if (action === "r" || action === "retry") return "retry" as const;
-              if (action === "s" || action === "skip") return "skip" as const;
-              if (action === "c" || action === "configure") {
-                await configureCustomTranslation();
-                return "configure" as const;
-              }
-              return "abort" as const;
-            },
-          }
-        : undefined;
-    await generateTranslationFiles(
-      keys,
-      cwd,
-      translationsDir,
-      services,
-      cfg.runtimeCatalog,
-    );
-    console.log(`\nLocale files written to ${translationsDir}.`);
+    await generateTranslations(keys, cwd, cfg, translationsDir, skipTranslation);
     return exitCode;
   }
 
@@ -372,7 +428,15 @@ async function main(): Promise<number> {
   const adapter = pickAdapter(cfg, !!flags.mock);
   let existingKeys: string[];
   try {
-    existingKeys = await adapter.fetchExisting(appId);
+    if (command === "sync" && adapter.fetchCatalog) {
+      const fetchedCatalog = await adapter.fetchCatalog(appId);
+      const baseLanguage = cfg.api?.baseLang ?? "en";
+      const baseDictionary = fetchedCatalog[baseLanguage];
+      existingKeys = baseDictionary ? Object.keys(baseDictionary) : [];
+      await mergeTranslationCatalog(cwd, cfg.translationsDir, fetchedCatalog);
+    } else {
+      existingKeys = await adapter.fetchExisting(appId);
+    }
   } catch (err) {
     console.error(
       `\nCould not fetch existing keys; aborting without registering anything.\n  ${(err as Error).message}`,
@@ -382,6 +446,7 @@ async function main(): Promise<number> {
 
   const { existing, missing } = diffKeys(scan.keys.keys(), existingKeys);
   printDiff(existing, missing, !!flags.verbose);
+  const localCatalog = await readTranslationCatalog(cwd, cfg.translationsDir);
 
   if (typeof exportMissingFile === "string") {
     const outputFile = path.resolve(cwd, exportMissingFile);
@@ -438,7 +503,7 @@ async function main(): Promise<number> {
     const first = toSend.slice(0, Math.max(adapter.batchSize ?? 1, 1));
     console.log("\nFirst payload that will be sent:");
     console.log(
-      JSON.stringify(adapter.previewPayload(first, appId), null, 2),
+      JSON.stringify(adapter.previewPayload(first, appId, localCatalog), null, 2),
     );
   }
 
@@ -455,6 +520,7 @@ async function main(): Promise<number> {
   const summary = await registerKeys(adapter, appId, missing, {
     limit,
     apply,
+    catalog: localCatalog,
   });
   printRegister(summary, apply);
   await report(apply, summary);
@@ -467,7 +533,7 @@ async function main(): Promise<number> {
   return exitCode;
 }
 
-function runGenerateForWatcher(cwd: string): Promise<void> {
+function runPrepareForWatcher(cwd: string): Promise<void> {
   const cliFile = process.argv[1];
   if (!cliFile) {
     return Promise.reject(
@@ -475,7 +541,7 @@ function runGenerateForWatcher(cwd: string): Promise<void> {
     );
   }
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.resolve(cliFile), "generate"], {
+    const child = spawn(process.execPath, [path.resolve(cliFile), "prepare"], {
       cwd,
       env: process.env,
       stdio: "inherit",
@@ -487,7 +553,7 @@ function runGenerateForWatcher(cwd: string): Promise<void> {
       } else {
         reject(
           new Error(
-            `i18n-keys generate exited with ${signal ? `signal ${signal}` : `code ${code ?? "unknown"}`}.`,
+            `i18n-keys prepare exited with ${signal ? `signal ${signal}` : `code ${code ?? "unknown"}`}.`,
           ),
         );
       }
@@ -502,7 +568,7 @@ async function watchForTranslationChanges(
   const diagnosticsServer = await startDiagnosticsServer(cfg);
   const sourceDirectory = path.join(cwd, "src");
   const sourceWatcher = watchSourceChanges(sourceDirectory, () =>
-    runGenerateForWatcher(cwd),
+    runPrepareForWatcher(cwd),
   );
   let watcherError: Error | undefined;
   let stopping = false;

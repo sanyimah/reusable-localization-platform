@@ -14,6 +14,16 @@ export default {
       }
       return Object.keys(english);
     },
-    buildPayload: ([key], appId) => ({ appId, key, value: key, locale: "en" }),
+    buildPayload: (keys, appId, catalog = {}) => ({
+      appId,
+      strings: keys.map((key) => ({
+        key,
+        translations: Object.fromEntries(
+          Object.entries(catalog)
+            .filter(([, dictionary]) => typeof dictionary[key] === "string")
+            .map(([locale, dictionary]) => [locale, dictionary[key]]),
+        ),
+      })),
+    }),
   },
 };

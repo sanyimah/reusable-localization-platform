@@ -62,25 +62,45 @@ const server = createServer(async (req, res) => {
       } catch {
         return respond(res, 400, { error: "Expected a JSON request body" });
       }
-      const { appId: payloadAppId, key, value, locale = "en" } = payload ?? {};
+      const { appId: payloadAppId, strings } = payload ?? {};
       if (payloadAppId !== requestAppId) {
         return respond(res, 400, { error: "appId must match the app in the request URL" });
       }
-      if (
-        typeof key !== "string" ||
-        !key.trim() ||
-        typeof value !== "string" ||
-        typeof locale !== "string" ||
-        !locale.trim()
-      ) {
-        return respond(res, 400, { error: "Expected a non-empty key, locale, and string value" });
+      if (!Array.isArray(strings) || !strings.length) {
+        return respond(res, 400, { error: "Expected a non-empty strings array" });
       }
 
-      const result = store.addTranslation(requestAppId, { key, value, locale });
-      if (result.status === "duplicate") {
+      for (const item of strings) {
+        if (
+          !item ||
+          typeof item.key !== "string" ||
+          !item.key.trim() ||
+          !item.translations ||
+          typeof item.translations !== "object" ||
+          Array.isArray(item.translations) ||
+          !Object.keys(item.translations).length ||
+          Object.entries(item.translations).some(
+            ([locale, value]) =>
+              !/^[a-zA-Z0-9-]+$/.test(locale) || typeof value !== "string",
+          )
+        ) {
+          return respond(res, 400, {
+            error: "Each string needs a non-empty key and locale-to-string translations",
+          });
+        }
+      }
+
+      let registeredCount = 0;
+      for (const { key, translations } of strings) {
+        for (const [locale, value] of Object.entries(translations)) {
+          const result = store.addTranslation(requestAppId, { key, value, locale });
+          if (result.status === "registered") registeredCount += 1;
+        }
+      }
+      if (!registeredCount) {
         return respond(res, 409, { error: "Key already registered" });
       }
-      return respond(res, 201, { appId: requestAppId, key, value, locale });
+      return respond(res, 201, { appId: requestAppId, registeredTranslations: registeredCount });
     }
   } catch (error) {
     console.error(error);

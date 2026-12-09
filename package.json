@@ -1,6 +1,9 @@
 {
   "name": "swd-translation-checker",
-  "version": "0.1.22",
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "version": "0.1.23",
   "description": "Sets up runtime translations and locale generation for JavaScript and TypeScript projects.",
   "keywords": [
     "i18n",

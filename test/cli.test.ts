@@ -31,10 +31,13 @@ function createScratchProject(): string {
   return cwd;
 }
 
-function runCli(cwd: string, args: string[]) {
+function runCli(cwd: string, args: string[], env: Record<string, string> = {}) {
   return new Promise<{ status: number | null; stdout: string; stderr: string }>(
     (resolve, reject) => {
-      const child = spawn(process.execPath, [cliPath, ...args], { cwd });
+      const child = spawn(process.execPath, [cliPath, ...args], {
+        cwd,
+        env: { ...process.env, ...env },
+      });
       let stdout = "";
       let stderr = "";
       child.stdout.setEncoding("utf8");
@@ -172,20 +175,19 @@ describe("CLI", () => {
     );
 
     const result = await runCli(cwd, ["init"]);
-    const config = JSON.parse(
-      readFileSync(path.join(cwd, "i18n-keys.config.json"), "utf8"),
-    );
+    const config = readFileSync(path.join(cwd, "i18n-keys.config.mjs"), "utf8");
     const updatedPackage = JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8"));
     const updatedEntrypoint = readFileSync(entrypoint, "utf8");
 
     expect(result.status).toBe(0);
-    expect(config.include).toEqual(["src/**/*.{js,jsx,ts,tsx}"]);
-    expect(config.functions).toEqual(["t"]);
-    expect(config.hooks).toEqual([]);
-    expect(config.i18nObjects).toEqual([]);
-    expect(config.translationsDir).toBe("Translations");
-    expect(config.api).toBeUndefined();
-    expect(config.appId).toBeUndefined();
+    expect(config).toContain('include: ["src/**/*.{js,jsx,ts,tsx}"]');
+    expect(config).toContain('functions: ["t"]');
+    expect(config).toContain("hooks: []");
+    expect(config).toContain("i18nObjects: []");
+    expect(config).toContain('translationsDir: "Translations"');
+    expect(config).toContain("process.env.TRANSLATIONS_API_URL");
+    expect(config).toContain("buildPayload:");
+    expect(config).toMatch(/const appId = process\.env\.I18N_APP_ID \|\| "test-client-[0-9a-f-]+";/);
     expect(updatedEntrypoint).toContain('import "./i18n.generated.js";');
     expect(updatedEntrypoint).toContain(
       'import { startTranslationDiagnosticsOverlay } from "swd-translation-checker/overlay";',
@@ -199,9 +201,7 @@ describe("CLI", () => {
     expect(readFileSync(path.join(cwd, "src", "App.jsx"), "utf8")).toContain(
       't("Save")',
     );
-    expect(updatedPackage.scripts.predev).toBe(
-      "echo preparing && i18n-keys generate",
-    );
+    expect(updatedPackage.scripts.predev).toBe("echo preparing && i18n-keys prepare");
     expect(updatedPackage.scripts.prebuild).toBe("i18n-keys generate");
     expect(updatedPackage.scripts.prestart).toBeUndefined();
     expect(
@@ -219,7 +219,7 @@ describe("CLI", () => {
     expect(
       JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8")).scripts
         .predev,
-    ).toBe("echo preparing && i18n-keys generate");
+    ).toBe("echo preparing && i18n-keys prepare");
     expect(
       JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8")).scripts[
         "i18n-keys:dev:original"
@@ -276,12 +276,10 @@ describe("CLI", () => {
     );
 
     const result = await runCli(cwd, ["init"]);
-    const config = JSON.parse(
-      readFileSync(path.join(cwd, "i18n-keys.config.json"), "utf8"),
-    );
+    const config = readFileSync(path.join(cwd, "i18n-keys.config.mjs"), "utf8");
 
     expect(result.status).toBe(0);
-    expect(config.runtimeCatalog).toBe("src/i18n.generated.cjs");
+    expect(config).toContain('runtimeCatalog: "src/i18n.generated.cjs"');
     expect(readFileSync(path.join(cwd, "src", "main.cjs"), "utf8")).toContain(
       'require("./i18n.generated.cjs");',
     );
@@ -294,7 +292,7 @@ describe("CLI", () => {
     expect(
       JSON.parse(readFileSync(path.join(cwd, "package.json"), "utf8")).scripts
         .prestart,
-    ).toBe("npm run prepare-client && i18n-keys generate");
+    ).toBe("npm run prepare-client && i18n-keys prepare");
   });
 
   it("automatically configures the client app during npm postinstall", async () => {
@@ -320,17 +318,104 @@ describe("CLI", () => {
     );
     expect(initializedPackage.scripts.dev).toBe("i18n-keys dev");
     expect(initializedPackage.scripts["i18n-keys:dev:original"]).toBe("vite");
-    expect(
-      initializedPackage.scripts.predev,
-    ).toBe("i18n-keys generate");
+    expect(initializedPackage.scripts.predev).toBe("i18n-keys prepare");
+    expect(initializedPackage.scripts.prestart).toBe("i18n-keys prepare");
     expect(
       readFileSync(path.join(cwd, "src", "main.jsx"), "utf8"),
     ).toContain('import "./i18n.generated.js";');
     expect(
-      JSON.parse(
-        readFileSync(path.join(cwd, "i18n-keys.config.json"), "utf8"),
-      ).include,
-    ).toEqual(["src/**/*.{js,jsx,ts,tsx}"]);
+      readFileSync(path.join(cwd, "i18n-keys.config.mjs"), "utf8"),
+    ).toContain('include: ["src/**/*.{js,jsx,ts,tsx}"]');
+  });
+
+  it("pulls API translations, generates missing files, and pushes source keys during prepare", async () => {
+    const cwd = mkdtempSync(path.join(os.tmpdir(), "i18n-keys-prepare-api-"));
+    scratchDirectories.push(cwd);
+    mkdirSync(path.join(cwd, "src"), { recursive: true });
+    writeFileSync(path.join(cwd, "src", "app.ts"), 't("NASA");\n');
+    const received: unknown[] = [];
+    const server = createServer(async (req, res) => {
+      if (req.url === "/grammar") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ matches: [] }));
+        return;
+      }
+      if (req.method === "GET") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ en: { NASA: "NASA" }, fr: { NASA: "NASA from API" } }));
+        return;
+      }
+      if (req.method === "POST") {
+        let body = "";
+        for await (const chunk of req) body += chunk;
+        received.push(JSON.parse(body));
+        res.writeHead(201, { "Content-Type": "application/json" });
+        res.end("{}");
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing test API address");
+    const baseUrl = `http://127.0.0.1:${address.port}`;
+
+    try {
+      writeFileSync(
+        path.join(cwd, "i18n-keys.config.mjs"),
+        `export default {
+          appId: "test-app",
+          api: {
+            baseUrl: ${JSON.stringify(baseUrl)},
+            getUrl: (id) => \`/v1/apps/\${encodeURIComponent(id)}/translations\`,
+            postUrl: (id) => \`/v1/apps/\${encodeURIComponent(id)}/translations\`,
+            buildPayload: (keys, appId, catalog = {}) => ({
+              appId,
+              strings: keys.map((key) => ({
+                key,
+                translations: Object.fromEntries(
+                  Object.entries(catalog)
+                    .filter(([, dictionary]) => typeof dictionary[key] === "string")
+                    .map(([locale, dictionary]) => [locale, dictionary[key]]),
+                ),
+              })),
+            }),
+          },
+        };`,
+      );
+      mkdirSync(path.join(cwd, "Translations"));
+      for (const locale of ["en", "fr", "zh", "es", "de", "it", "pt"]) {
+        writeFileSync(
+          path.join(cwd, "Translations", `${locale}.json`),
+          JSON.stringify({ NASA: "NASA" }),
+        );
+      }
+
+      const result = await runCli(cwd, ["prepare"], {
+        LANGUAGETOOL_URL: `${baseUrl}/grammar`,
+      });
+
+      expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+      expect(result.stdout).toContain("Pulled API translations into Translations.");
+      expect(received).toHaveLength(1);
+      expect(received[0]).toMatchObject({
+        appId: "test-app",
+        strings: [
+          {
+            key: "NASA",
+            translations: { en: "NASA", fr: "NASA from API" },
+          },
+        ],
+      });
+      expect(
+        JSON.parse(readFileSync(path.join(cwd, "Translations", "fr.json"), "utf8")),
+      ).toEqual({ NASA: "NASA from API" });
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+    }
   });
 
   it("passes fail-on-missing after successfully registering all missing keys", async () => {

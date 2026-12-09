@@ -31,7 +31,7 @@ export function watchSourceChanges(
       await onChange();
     } catch (error) {
       console.error(
-        `Automatic translation generation failed: ${error instanceof Error ? error.message : String(error)}`,
+        `Automatic translation preparation failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     } finally {
       generationRunning = false;

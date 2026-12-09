@@ -4,6 +4,7 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
 
 const CONFIG_NAMES = [
@@ -30,22 +31,44 @@ const ENTRYPOINTS = [
   "src/index.cjs",
 ];
 
-function configTemplate(runtimeCatalog: string): string {
-  return `${JSON.stringify(
-    {
-      include: ["src/**/*.{js,jsx,ts,tsx}"],
-      exclude: ["**/*.test.*", "**/*.stories.*", "**/*.generated.*"],
-      functions: ["t"],
-      hooks: [],
-      i18nObjects: [],
-      transComponents: [],
-      dynamicKeys: "warn",
-      translationsDir: "Translations",
-      runtimeCatalog,
-    },
-    null,
-    2,
-  )}\n`;
+function configTemplate(runtimeCatalog: string, appId: string, projectName: string): string {
+  return `const appId = process.env.I18N_APP_ID || ${JSON.stringify(appId)};
+const baseUrl = process.env.TRANSLATIONS_API_URL;
+const token = process.env.TRANSLATIONS_API_TOKEN;
+
+export default {
+  projectName: process.env.I18N_PROJECT_NAME || ${JSON.stringify(projectName)},
+  appId,
+  include: ["src/**/*.{js,jsx,ts,tsx}"],
+  exclude: ["**/*.test.*", "**/*.stories.*", "**/*.generated.*"],
+  functions: ["t"],
+  hooks: [],
+  i18nObjects: [],
+  transComponents: [],
+  dynamicKeys: "warn",
+  translationsDir: "Translations",
+  runtimeCatalog: ${JSON.stringify(runtimeCatalog)},
+  api: baseUrl
+    ? {
+        baseUrl,
+        headers: token ? { Authorization: \`Bearer \${token}\` } : undefined,
+        getUrl: (id) => \`/generics/translations/\${encodeURIComponent(id)}\`,
+        postUrl: (id) => \`/generics/translations/\${encodeURIComponent(id)}\`,
+        buildPayload: (keys, appId, catalog = {}) => ({
+          appId,
+          strings: keys.map((key) => ({
+            key,
+            translations: Object.fromEntries(
+              Object.entries(catalog)
+                .filter(([, dictionary]) => typeof dictionary[key] === "string")
+                .map(([locale, dictionary]) => [locale, dictionary[key]]),
+            ),
+          })),
+        }),
+      }
+    : undefined,
+};
+`;
 }
 
 const EMPTY_CATALOG = `globalThis.__SWD_TRANSLATION_CATALOGS__ = { "en": {} };
@@ -125,6 +148,8 @@ export function initializeProject(
     .map((name) => path.join(cwd, name))
     .find((file) => existsSync(file));
   const configCreated = !configPath;
+  const projectName = typeof packageJson.name === "string" ? packageJson.name : path.basename(cwd);
+  const appId = `${projectName.replace(/[^a-zA-Z0-9_-]/g, "-")}-${randomUUID()}`;
   const srcDirectory = path.join(cwd, "src");
   const catalogName = esm ? "i18n.generated.js" : "i18n.generated.cjs";
   const runtimeCatalog = path.join("src", catalogName).replace(/\\/g, "/");
@@ -134,8 +159,8 @@ export function initializeProject(
   mkdirSync(srcDirectory, { recursive: true });
   if (configCreated) {
     writeFileSync(
-      path.join(cwd, "i18n-keys.config.json"),
-      configTemplate(runtimeCatalog),
+      path.join(cwd, "i18n-keys.config.mjs"),
+      configTemplate(runtimeCatalog, appId, projectName),
       "utf8",
     );
   }
@@ -199,13 +224,31 @@ export function initializeProject(
     if (!scripts[command]) continue;
     const hook = `pre${command}`;
     const current = scripts[hook] ?? "";
-    if (/\bi18n-keys\s+generate\b/.test(`${scripts[command]} ${current}`)) {
+    if (/\bi18n-keys\s+generate\b/.test(scripts[command])) {
       hooksReady = true;
       continue;
     }
-    scripts[hook] = current
-      ? `${current} && i18n-keys generate`
+    if (command === "dev" || command === "start") {
+      if (/\bi18n-keys\s+prepare\b/.test(current)) {
+        hooksReady = true;
+        continue;
+      }
+      if (/\bi18n-keys\s+generate\b/.test(current)) {
+        scripts[hook] = current.replace(/\bi18n-keys\s+generate\b/, "i18n-keys prepare");
+        hooksAdded.push(hook);
+        hooksReady = true;
+        continue;
+      }
+    } else if (/\bi18n-keys\s+generate\b/.test(current)) {
+      hooksReady = true;
+      continue;
+    }
+    const commandToRun = command === "dev" || command === "start"
+      ? "i18n-keys prepare"
       : "i18n-keys generate";
+    scripts[hook] = current
+      ? `${current} && ${commandToRun}`
+      : commandToRun;
     hooksAdded.push(hook);
     hooksReady = true;
   }
