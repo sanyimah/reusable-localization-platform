@@ -419,7 +419,8 @@ uses its configured translation provider; it does not use this API workflow.
 
 This repository includes a local SQLite-backed API for testing app-scoped
 POST/GET requests and shared records. It listens only on `127.0.0.1`; it is for
-development, not production authentication or deployment. Start it with:
+single-process development only, not production authentication, multi-instance
+writes, or deployment. Start it with:
 
 ```sh
 npm run demo:api
